@@ -469,7 +469,11 @@ fn check_projection(text: &str, projected: &Option<Value>) {
     );
 }
 
-pub struct Records {
+/// Records for scan_records_points only. Claude records are reduced to the
+/// fields it reads. Codex records are normalized from reduced records, so
+/// their timestamp, version, gitBranch, uuid, message.id and tool blocks
+/// are not the transcript's.
+pub(crate) struct Records {
     reader: Option<BufReader<fs::File>>,
     line: Vec<u8>,
     index: Option<session_codex::IndexState>,
@@ -478,7 +482,7 @@ pub struct Records {
     cwd: Value,
     failure: Option<crate::errors::Error>,
 }
-pub fn iter_records(path: &Path) -> Records {
+pub(crate) fn iter_records(path: &Path) -> Records {
     let native = codex::is_path(path);
     let root = if native {
         codex::sessions_dir()
@@ -1293,6 +1297,62 @@ mod codex_projection_tests {
             "[".repeat(300),
             "]".repeat(300)
         ));
+        let low = format!("{bs}udc00");
+        for id in [
+            "7",
+            "true",
+            "null",
+            "[]",
+            "[1]",
+            "{}",
+            r#"{"a":1}"#,
+            "NaN",
+            "Infinity",
+            "-Infinity",
+        ] {
+            for content in [format!(r#""x{lone}""#), r#""plain""#.to_string()] {
+                lines.push(format!(
+                    r#"{{"type":"response_item","payload":{{"type":"message","role":"user","content":{content},"id":{id}}}}}"#
+                ));
+            }
+            lines.push(format!(
+                r#"{{"type":"session_meta","payload":{{"id":{id},"forked_from_id":{id},"cwd":{id}}}}}"#
+            ));
+            lines.push(format!(
+                r#"{{"type":"event_msg","payload":{{"type":"thread_settings_applied","thread_id":{id}}}}}"#
+            ));
+        }
+        for surrogate in [
+            format!("{lone}{lone}{low}"),
+            format!("{low}{lone}"),
+            pair.clone(),
+            format!("{lone}x"),
+        ] {
+            lines.push(format!(
+                r#"{{"type":"response_item","payload":{{"type":"function_call","{surrogate}":1,"role":"{surrogate}","nested":{{"{surrogate}":[{{"k":"{surrogate}"}}]}}}}}}"#
+            ));
+            lines.push(format!(
+                r#"{{"type":"session_meta","payload":{{"id":"S","source":"{surrogate}","thread_id":"{surrogate}"}}}}"#
+            ));
+        }
+        lines.push(format!(
+            r#"{{"type":"session_meta","payload":{{"id":"S","source":{{"{}":1}}}}}}"#,
+            escaped("subagent")
+        ));
+        lines.push(format!(
+            r#"{{"type":"session_meta","payload":{{"id":"S","source":{{"sub{}":1}}}}}}"#,
+            escaped("Agent")
+        ));
+        lines.push(format!(
+            r#"{{"type":"{}","cwd":"/t","message":{{"content":"x"}}}}"#,
+            escaped("session-search-tombstone")
+        ));
+        lines.push(r#"{"type":"session-search-tombstone","cwd":"/a","cwd":"/b"}"#.to_string());
+        lines.push(format!(
+            r#"{{"type":"response_item","payload":{{"type":"message","{}":"user","{}":"analysis","content":"x"}}}}"#,
+            escaped("role"),
+            escaped("channel")
+        ));
         assert!(
             lines.iter().any(|l| l.contains(bs)),
             "escapes must be literal"
@@ -1303,6 +1363,131 @@ mod codex_projection_tests {
                 assert_same(std::slice::from_ref(line), &session_id, None);
             }
         }
+    }
+
+    /// project_codex drops tool arguments and outputs because writing a
+    /// parsed value back cannot fail, except on an unpaired surrogate.
+    #[test]
+    fn writing_parsed_values_fails_only_on_unpaired_surrogates() {
+        let numbers = format!(
+            "[1e999999999999999999999,-1e999999999999999999999,1E-400,-0.0,-0,{},NaN,Infinity,-Infinity,0.5e-7,123456789012345678901234567890.5]",
+            "7".repeat(4000)
+        );
+        let value = strict(&format!("{{\"a\":{numbers}}}")).unwrap();
+        assert!(ccs_pytext::json_dumps_points(&value, false, false).is_ok());
+        assert!(ccs_pytext::json_dumps_points(&value, true, true).is_ok());
+        assert!(util::json_string(&value, false, true).is_ok());
+        let lone = strict(&format!("{{\"a\":\"{}ud800\"}}", char::from(92u8))).unwrap();
+        assert!(ccs_pytext::json_dumps_points(&lone, false, false).is_ok());
+        assert!(util::json_string(&lone, false, true).is_err());
+    }
+
+    /// What Records yielded before the reduction: every complete line loaded
+    /// strictly, accepted, normalized and carried forward.
+    fn reference_scan(
+        path: &Path,
+        bytes: &[u8],
+        session_id: &Value,
+        query: Option<&str>,
+    ) -> std::result::Result<Value, ()> {
+        let mut index = session_codex::IndexState::new(session_id.clone(), None);
+        let (mut entrypoint, mut cwd) = (Value::Null, Value::Null);
+        let mut normals = vec![];
+        for (position, raw) in bytes
+            .split_inclusive(|&b| b == b'\n')
+            .filter(|l| l.ends_with(b"\n"))
+            .enumerate()
+        {
+            let Some(rec) = strict(&ccs_pytext::decode_replace(raw)) else {
+                continue;
+            };
+            if !index.accept(&rec) {
+                continue;
+            }
+            let normal = session_codex::normalize_with_context(&rec, position, &entrypoint, &cwd)
+                .map_err(|_| ())?;
+            entrypoint = get(&normal, "entrypoint").clone();
+            if util::truthy(get(&normal, "cwd")) {
+                cwd = get(&normal, "cwd").clone();
+            }
+            normals.push(normal);
+        }
+        Ok(scan_records(path, query, 4, normals).value())
+    }
+
+    #[test]
+    fn records_read_codex_files_as_strict_loading_does() {
+        let lone = format!("{}ud800", char::from(92u8));
+        let lines = |parts: &[&str]| -> Vec<u8> { parts.concat().into_bytes() };
+        let mut invalid =
+            br#"{"type":"response_item","payload":{"type":"message","role":"user","content":"bad "#
+                .to_vec();
+        invalid.extend_from_slice(b"\xff needle\",\"id\":\"m9\"}}\n");
+        let files: Vec<Vec<u8>> = vec![
+            vec![],
+            [
+                lines(&[
+                    r#"{"type":"session_meta","payload":{"id":"S","cwd":"/w","source":"cli"}}"#, "\n",
+                    r#"{"type":"turn_context","payload":{"cwd":"/next"}}"#, "\r\n",
+                    r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"needle one","id":"m1"}}"#, "\n",
+                    r#"{"type":"turn_context","payload":{"cwd":7}}"#, "\n",
+                    r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"two needle"}]}}"#, "\n",
+                    r#"{"type":"response_item","payload":{"type":"function_call","arguments":{"cmd":["ls"]}}}"#, "\n",
+                    "[not a record]\n",
+                ]),
+                invalid.clone(),
+                lines(&[r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"partial needle"}}"#]),
+            ]
+            .concat(),
+            lines(&[
+                r#"{"type":"session_meta","payload":{"id":"S","forked_from_id":"P"}}"#, "\n",
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"inherited needle"}}"#, "\n",
+                r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"S"}}"#, "\n",
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"own needle"}}"#, "\n",
+            ]),
+            lines(&[
+                r#"{"type":"session_meta","payload":{"id":"S","cwd":"/w"}}"#, "\n",
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"before needle"}}"#, "\n",
+                &format!(r#"{{"type":"response_item","payload":{{"type":"function_call","arguments":{{"x":"{lone}"}}}}}}"#), "\n",
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"after needle"}}"#, "\n",
+            ]),
+        ];
+        let path = std::env::temp_dir().join(format!(
+            "ccs-codex-records-{}-{}.jsonl",
+            std::process::id(),
+            util::now_epoch().to_bits()
+        ));
+        let mut failures = 0;
+        for (n, bytes) in files.iter().enumerate() {
+            fs::write(&path, bytes).unwrap();
+            for session_id in [string("S"), Value::Null] {
+                for query in [None, Some("needle")] {
+                    let records = Records {
+                        reader: Some(BufReader::with_capacity(
+                            1 << 20,
+                            fs::File::open(&path).unwrap(),
+                        )),
+                        line: Vec::new(),
+                        index: Some(session_codex::IndexState::new(session_id.clone(), None)),
+                        position: 0,
+                        entrypoint: Value::Null,
+                        cwd: Value::Null,
+                        failure: None,
+                    };
+                    let got = scan_reader(&path, query, 4, records)
+                        .map(|s| s.value())
+                        .map_err(|_| ());
+                    let want = reference_scan(&path, bytes, &session_id, query);
+                    failures += usize::from(want.is_err());
+                    assert!(
+                        got == want,
+                        "file {n}, session {session_id:?}, query {query:?}"
+                    );
+                }
+            }
+        }
+        fs::remove_file(path).unwrap();
+        assert!(failures > 0, "the normalize failure case must be exercised");
     }
 }
 
