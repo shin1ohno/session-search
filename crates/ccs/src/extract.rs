@@ -113,11 +113,20 @@ pub fn loads_strict(s: &str) -> Result<Value> {
     // A materialization bound must not change whether local text can be read.
     let parsed = json::parse_bounded(&s.chars().map(u32::from).collect::<Vec<_>>(), usize::MAX)
         .map_err(|_| util::invalid("invalid JSON"))?;
-    if parsed.flags.duplicate {
-        return Err(util::invalid("duplicate-key JSON"));
-    }
-    if parsed.flags.big_int {
-        return Err(util::invalid("JSON integer exceeds Python digit limit"));
+    let rejected = if parsed.flags.duplicate {
+        Some("duplicate-key JSON")
+    } else if parsed.flags.big_int {
+        Some("JSON integer exceeds Python digit limit")
+    } else {
+        None
+    };
+    if let Some(reason) = rejected {
+        // This value is deeper than the first pass allows; a normal drop
+        // would recurse once per level on the worker's 2 MiB stack.
+        if let Some(value) = parsed.value {
+            discard_record(value);
+        }
+        return Err(util::invalid(reason));
     }
     parsed
         .value
@@ -1064,5 +1073,75 @@ mod projection_tests {
             }
         }
         fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod deep_line_tests {
+    use super::*;
+
+    /// Scan workers are std threads with the default 2 MiB stack.
+    fn on_worker_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_rejected_deep_line_is_released_without_recursion() {
+        let deep = 100_000;
+        for inner in ["1".repeat(4301), r#"{"a":1,"a":2}"#.to_string()] {
+            let text = format!("{}{inner}{}", "[".repeat(deep), "]".repeat(deep));
+            assert!(on_worker_stack(move || loads_strict(&text).is_err()));
+        }
+        let text = format!("{}1{}", "[".repeat(deep), "]".repeat(deep));
+        assert!(on_worker_stack(move || loads_strict(&text)
+            .map(discard_record)
+            .is_ok()));
+    }
+
+    #[test]
+    fn a_deep_codex_line_is_scanned_without_recursion() {
+        let deep = 100_000;
+        let path = std::env::temp_dir().join(format!(
+            "ccs-deep-codex-{}-{}.jsonl",
+            std::process::id(),
+            util::now_epoch().to_bits()
+        ));
+        let mut text = String::new();
+        for extra in [
+            format!("{}1{}", "[".repeat(deep), "]".repeat(deep)),
+            format!(
+                "{}{}{}",
+                "[".repeat(deep),
+                "9".repeat(4301),
+                "]".repeat(deep)
+            ),
+        ] {
+            text.push_str(&format!(
+                r#"{{"type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"needle"}}],"extra":{extra}}}}}"#
+            ));
+            text.push('\n');
+        }
+        fs::write(&path, text).unwrap();
+        let probe = path.clone();
+        let hits = on_worker_stack(move || {
+            let records = Records {
+                reader: Some(BufReader::new(fs::File::open(&probe).unwrap())),
+                line: Vec::new(),
+                index: Some(session_codex::IndexState::new(Value::Null, None)),
+                position: 0,
+                entrypoint: Value::Null,
+                cwd: Value::Null,
+                failure: None,
+            };
+            scan_reader(&probe, Some("needle"), 4, records).map(|s| s.hits)
+        });
+        fs::remove_file(path).unwrap();
+        // The deep line is read; the deep line with a 4301-digit integer is dropped.
+        assert_eq!(hits.ok(), Some(1));
     }
 }
