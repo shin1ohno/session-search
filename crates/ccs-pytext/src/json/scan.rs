@@ -188,6 +188,7 @@ pub struct Reader<'a> {
     /// True while the cursor stands where exactly one value is expected and
     /// none has been read yet.
     ready: bool,
+    lone_surrogate: bool,
 }
 
 const LO: u64 = 0x0101_0101_0101_0101;
@@ -211,6 +212,7 @@ impl<'a> Reader<'a> {
             used: 0,
             open: Vec::new(),
             ready: true,
+            lone_surrogate: false,
         };
         r.ws();
         r
@@ -282,8 +284,10 @@ impl<'a> Reader<'a> {
                                 let low = hex4(b, self.i + 2).ok_or(Error::Syntax)?;
                                 if (0xdc00..=0xdfff).contains(&low) {
                                     self.i += 6;
+                                    continue;
                                 }
                             }
+                            self.lone_surrogate |= (0xd800..=0xdfff).contains(&cp);
                         }
                         _ => return Err(Error::Syntax),
                     }
@@ -566,6 +570,14 @@ impl<'a> Reader<'a> {
                 _ => return Err(Error::Syntax),
             }
         }
+    }
+
+    /// Whether any string or key read or skipped so far held an unpaired
+    /// surrogate escape. For a whole valid text this equals parse_bounded's
+    /// `flags.surrogate`, the condition under which writing the value back
+    /// with `ensure_ascii` false fails.
+    pub fn saw_lone_surrogate(&self) -> bool {
+        self.lone_surrogate
     }
 
     /// Require that only whitespace follows the top-level value.
