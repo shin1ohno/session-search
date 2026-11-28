@@ -13,22 +13,33 @@ fn short(text: &str) -> String {
 
 /// The strict-load decision of extract::loads_strict: no syntax error, no
 /// duplicate key at any depth, no oversized integer; depth is unlimited.
-/// Returns whether the text is kept, and its value when it is shallow enough
-/// to compare. Deep values are released iteratively, as extract.rs does.
-fn oracle(text: &str) -> (bool, Option<Value>) {
+/// The strict-load decision, parse_bounded's surrogate flag for a kept text,
+/// and the value when it is shallow enough to compare. Deep values are
+/// released iteratively, as extract.rs does.
+fn oracle_flags(text: &str) -> (bool, bool, Option<Value>) {
     let cps: Vec<u32> = text.chars().map(u32::from).collect();
     let Ok(p) = parse_bounded(&cps, usize::MAX) else {
-        return (false, None);
+        return (false, false, None);
     };
     let keep = !p.flags.duplicate && !p.flags.big_int;
+    let surrogate = keep && p.flags.surrogate;
     match p.value {
-        Some(v) if keep && nesting(text) <= 200 => (true, Some(v)),
+        Some(v) if keep && nesting(text) <= 200 => (true, surrogate, Some(v)),
         Some(v) => {
             discard(v);
-            (keep, None)
+            (keep, surrogate, None)
         }
-        None => (keep, None),
+        None => (keep, surrogate, None),
     }
+}
+
+/// validate, also reporting the reader's unpaired-surrogate flag.
+fn validate_flag(text: &str) -> Result<bool, Error> {
+    let mut r = Reader::new(text);
+    r.skip()?;
+    let flag = r.saw_lone_surrogate();
+    r.finish()?;
+    Ok(flag)
 }
 
 fn discard(value: Value) {
@@ -147,13 +158,21 @@ fn read_with(text: &str, f: fn(&mut Reader<'_>) -> Result<Value, Error>) -> Resu
 }
 
 fn check(text: &str) {
-    let (keep, expected) = oracle(text);
+    let (keep, surrogate, expected) = oracle_flags(text);
     assert_eq!(
         validate(text).is_ok(),
         keep,
         "validate disagrees on {:?}",
         short(text)
     );
+    if keep {
+        assert_eq!(
+            validate_flag(text),
+            Ok(surrogate),
+            "surrogate flag disagrees on {:?}",
+            short(text)
+        );
+    }
     if nesting(text) > 200 {
         return;
     }

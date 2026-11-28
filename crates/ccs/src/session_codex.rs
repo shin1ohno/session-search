@@ -280,6 +280,12 @@ pub fn normalize(record: &Value) -> Result<Value> {
     normalize_with_context(record, 0, &Value::Null, &Value::Null)
 }
 /// Context values retain Python's JSON value domain, including null and strings.
+///
+/// The offline scan calls this on records reduced by extract::project_codex,
+/// which keeps exactly the fields read here and in IndexState::accept, and
+/// reproduces this function's one failure: writing a record with an
+/// unpaired surrogate. Reading another field, or adding a way to fail,
+/// needs the same change there.
 pub fn normalize_with_context(
     rec: &Value,
     position: usize,

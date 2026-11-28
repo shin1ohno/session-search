@@ -221,6 +221,233 @@ fn project_claude(text: &str) -> Option<Value> {
     Some(Value::Object(fields))
 }
 
+/// How a Codex rollout line is read.
+enum CodexLine {
+    /// A strict load rejects it, or it is not an object: skipped, as before.
+    Skip,
+    /// The record reduced to what IndexState::accept and
+    /// session_codex::normalize_with_context read.
+    Record(Value),
+    /// A tombstone, which normalize returns whole: read with a strict load.
+    Full,
+}
+
+/// Key of the field that carries an unpaired surrogate into a reduced
+/// record. normalize hashes a record without a string id through a JSON
+/// writer that fails on unpaired surrogates, so a record must keep one when
+/// its original had one anywhere, including in a skipped payload.
+const LONE_SURROGATE_MARK: &str = "ccs-reduced-lone-surrogate";
+
+/// A string or scalar at the cursor as parsed; an array or object as an
+/// empty or one-element stand-in with the same truthiness. Fields read with
+/// util::truthy, session_codex's python_equal or an "is a non-empty string"
+/// test cannot tell the difference: a container never equals the string or
+/// null session id.
+fn scalar_or_stand_in(r: &mut json::scan::Reader<'_>) -> std::result::Result<Value, json::Error> {
+    if let Some(s) = r.string()? {
+        return Ok(Value::String(s.points()));
+    }
+    if let Some(raw) = r.scalar()? {
+        return Ok(match raw {
+            "null" => Value::Null,
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            n => Value::Number(n.to_owned()),
+        });
+    }
+    let mut nonempty = false;
+    if r.array(|_| {
+        nonempty = true;
+        Ok(())
+    })? {
+        return Ok(Value::Array(if nonempty {
+            vec![Value::Null]
+        } else {
+            vec![]
+        }));
+    }
+    if r.object(|_, _| {
+        nonempty = true;
+        Ok(())
+    })? {
+        return Ok(Value::Object(if nonempty {
+            vec![(Vec::new(), Value::Null)]
+        } else {
+            vec![]
+        }));
+    }
+    Err(json::Error::Syntax)
+}
+
+/// A Codex record reduced to the fields IndexState::accept and
+/// normalize_with_context read:
+/// - top level: `type` (a string), `ordinal` (a number);
+/// - payload: `type`, `role` and `channel` strings; `id`, `thread_id`,
+///   `forked_from_id` and `cwd` as scalars or stand-ins; the start ordinals,
+///   whose presence matters; the keys of an object `source` that name a
+///   subagent, or a string `source`; and `content` as a string or the type
+///   and text strings of its blocks.
+///
+/// Tool arguments and outputs are dropped. normalize writes them into
+/// tool_use and tool_result blocks, which the scan never reads, and the
+/// writer cannot fail on parsed values.
+fn project_codex(text: &str) -> CodexLine {
+    let mut r = json::scan::Reader::new(text);
+    let mut fields = Vec::new();
+    let mut tombstone = false;
+    let read = r.object(|key, r| {
+        if key.eq_str("type") {
+            if let Some(s) = r.string()? {
+                tombstone = s.eq_str("session-search-tombstone");
+                fields.push((key.points(), Value::String(s.points())));
+            }
+        } else if key.eq_str("ordinal") {
+            // Only a number is read (session_codex nonnegative_integer).
+            fields.push((key.points(), scalar_or_stand_in(r)?));
+        } else if key.eq_str("payload") {
+            let mut payload = Vec::new();
+            if r.object(|key, r| {
+                if ["type", "role", "channel"]
+                    .iter()
+                    .any(|name| key.eq_str(name))
+                {
+                    if let Some(s) = r.string()? {
+                        payload.push((key.points(), Value::String(s.points())));
+                    }
+                } else if [
+                    "id",
+                    "thread_id",
+                    "forked_from_id",
+                    "cwd",
+                    // Presence selects the key; only a number is read.
+                    "ccs_index_start_ordinal",
+                    "subagent_history_start_ordinal",
+                ]
+                .iter()
+                .any(|name| key.eq_str(name))
+                {
+                    payload.push((key.points(), scalar_or_stand_in(r)?));
+                } else if key.eq_str("source") {
+                    if let Some(s) = r.string()? {
+                        payload.push((key.points(), Value::String(s.points())));
+                    } else {
+                        let mut names = Vec::new();
+                        if r.object(|key, _| {
+                            if key.eq_str("subagent") || key.eq_str("subAgent") {
+                                names.push((key.points(), Value::Null));
+                            }
+                            Ok(())
+                        })? {
+                            payload.push((key.points(), Value::Object(names)));
+                        }
+                    }
+                } else if key.eq_str("content") {
+                    if let Some(s) = r.string()? {
+                        payload.push((key.points(), Value::String(s.points())));
+                        return Ok(());
+                    }
+                    let mut blocks = Vec::new();
+                    if r.array(|r| {
+                        let mut block = Vec::new();
+                        r.object(|key, r| {
+                            if key.eq_str("type") || key.eq_str("text") {
+                                if let Some(s) = r.string()? {
+                                    block.push((key.points(), Value::String(s.points())));
+                                }
+                            }
+                            Ok(())
+                        })?;
+                        if !block.is_empty() {
+                            blocks.push(Value::Object(block));
+                        }
+                        Ok(())
+                    })? {
+                        payload.push((key.points(), Value::Array(blocks)));
+                    }
+                }
+                Ok(())
+            })? {
+                fields.push((key.points(), Value::Object(payload)));
+            }
+        }
+        Ok(())
+    });
+    let lone = r.saw_lone_surrogate();
+    match read.and_then(|object| r.finish().map(|_| object)) {
+        Ok(true) if tombstone => CodexLine::Full,
+        Ok(true) => {
+            if lone {
+                fields.push((
+                    LONE_SURROGATE_MARK.chars().map(u32::from).collect(),
+                    Value::String(vec![0xd800]),
+                ));
+            }
+            CodexLine::Record(Value::Object(fields))
+        }
+        _ => CodexLine::Skip,
+    }
+}
+
+/// What one Codex line changes: None for a skipped line, else whether
+/// IndexState accepts it, the index state afterwards, and, when accepted,
+/// whether normalize fails and otherwise what the scan can observe of the
+/// normalized record plus whether its cwd is carried forward.
+#[cfg(any(test, debug_assertions))]
+type CodexOutcome = Option<(
+    bool,
+    Value,
+    Option<std::result::Result<((Vec<Option<Vec<u32>>>, Vec<u32>), bool), ()>>,
+)>;
+
+#[cfg(any(test, debug_assertions))]
+fn codex_outcome(
+    rec: Option<&Value>,
+    index: &session_codex::IndexState,
+    position: usize,
+    entrypoint: &Value,
+    cwd: &Value,
+) -> CodexOutcome {
+    let rec = rec?;
+    let mut index = index.clone();
+    let accepted = index.accept(rec);
+    let normal = accepted.then(|| {
+        session_codex::normalize_with_context(rec, position, entrypoint, cwd)
+            .map(|normal| {
+                let seen = (observe(&normal), util::truthy(get(&normal, "cwd")));
+                discard_record(normal);
+                seen
+            })
+            .map_err(|_| ())
+    });
+    Some((accepted, index.state, normal))
+}
+
+/// Debug builds check every reduced Codex line against a strict load. The
+/// message carries no transcript text.
+#[cfg(debug_assertions)]
+fn check_codex(
+    text: &str,
+    projected: Option<&Value>,
+    index: &session_codex::IndexState,
+    position: usize,
+    entrypoint: &Value,
+    cwd: &Value,
+) {
+    let reference = loads_strict(text)
+        .ok()
+        .filter(|v| matches!(v, Value::Object(_)));
+    let same = codex_outcome(reference.as_ref(), index, position, entrypoint, cwd)
+        == codex_outcome(projected, index, position, entrypoint, cwd);
+    if let Some(value) = reference {
+        discard_record(value);
+    }
+    assert!(
+        same,
+        "Codex record projection differs from a strict load ({} bytes)",
+        text.len()
+    );
+}
+
 /// Everything scan_records_points can observe of one record.
 #[cfg(any(test, debug_assertions))]
 fn observe(rec: &Value) -> (Vec<Option<Vec<u32>>>, Vec<u32>) {
@@ -251,7 +478,11 @@ fn check_projection(text: &str, projected: &Option<Value>) {
     );
 }
 
-pub struct Records {
+/// Records for scan_records_points only. Claude records are reduced to the
+/// fields it reads. Codex records are normalized from reduced records, so
+/// their timestamp, version, gitBranch, uuid, message.id and tool blocks
+/// are not the transcript's.
+pub(crate) struct Records {
     reader: Option<BufReader<fs::File>>,
     line: Vec<u8>,
     index: Option<session_codex::IndexState>,
@@ -260,7 +491,7 @@ pub struct Records {
     cwd: Value,
     failure: Option<crate::errors::Error>,
 }
-pub fn iter_records(path: &Path) -> Records {
+pub(crate) fn iter_records(path: &Path) -> Records {
     let native = codex::is_path(path);
     let root = if native {
         codex::sessions_dir()
@@ -298,12 +529,12 @@ impl Iterator for Records {
             }
             let position = self.position;
             self.position += 1;
+            // Valid UTF-8 decodes to itself; only invalid bytes need replacing.
+            let text = match std::str::from_utf8(&self.line) {
+                Ok(text) => std::borrow::Cow::Borrowed(text),
+                Err(_) => std::borrow::Cow::Owned(ccs_pytext::decode_replace(&self.line)),
+            };
             if self.index.is_none() {
-                // Valid UTF-8 decodes to itself; only invalid bytes need replacing.
-                let text = match std::str::from_utf8(&self.line) {
-                    Ok(text) => std::borrow::Cow::Borrowed(text),
-                    Err(_) => std::borrow::Cow::Owned(ccs_pytext::decode_replace(&self.line)),
-                };
                 let projected = project_claude(&text);
                 #[cfg(debug_assertions)]
                 check_projection(&text, &projected);
@@ -312,12 +543,34 @@ impl Iterator for Records {
                     None => continue,
                 }
             }
-            let Ok(mut rec) = loads_strict(&ccs_pytext::decode_replace(&self.line)) else {
-                continue;
+            let mut rec = match project_codex(&text) {
+                CodexLine::Record(rec) => rec,
+                CodexLine::Full => match loads_strict(&text) {
+                    Ok(rec @ Value::Object(_)) => rec,
+                    Ok(other) => {
+                        discard_record(other);
+                        continue;
+                    }
+                    Err(_) => continue,
+                },
+                CodexLine::Skip => {
+                    #[cfg(debug_assertions)]
+                    if let Some(index) = self.index.as_ref() {
+                        check_codex(&text, None, index, position, &self.entrypoint, &self.cwd);
+                    }
+                    continue;
+                }
             };
-            if !matches!(rec, Value::Object(_)) {
-                discard_record(rec);
-                continue;
+            #[cfg(debug_assertions)]
+            if let Some(index) = self.index.as_ref() {
+                check_codex(
+                    &text,
+                    Some(&rec),
+                    index,
+                    position,
+                    &self.entrypoint,
+                    &self.cwd,
+                );
             }
             if let Some(index) = self.index.as_mut() {
                 if !index.accept(&rec) {
@@ -745,6 +998,505 @@ mod tests {
             &loads_strict(r#""custom\udfff title""#).unwrap()
         );
         assert_eq!(get(&value, "last_texts"), &Value::Array(vec![]));
+    }
+}
+
+#[cfg(test)]
+mod codex_projection_tests {
+    use super::*;
+
+    /// Each UTF-16 unit as a JSON escape, built at run time so the source
+    /// holds no escape that an editor or tool could decode.
+    fn escaped(s: &str) -> String {
+        let backslash = char::from(92u8);
+        s.encode_utf16()
+            .map(|unit| format!("{backslash}u{unit:04x}"))
+            .collect()
+    }
+
+    fn strict(line: &str) -> Option<Value> {
+        loads_strict(line)
+            .ok()
+            .filter(|v| matches!(v, Value::Object(_)))
+    }
+
+    fn reduced(line: &str) -> Option<Value> {
+        match project_codex(line) {
+            CodexLine::Record(rec) => Some(rec),
+            CodexLine::Full => strict(line),
+            CodexLine::Skip => None,
+        }
+    }
+
+    /// Feed lines through IndexState and normalize as Records does, reading
+    /// each line either strictly or reduced, and collect what each changes.
+    fn run(
+        lines: &[String],
+        session_id: &Value,
+        saved: Option<&Value>,
+        read: fn(&str) -> Option<Value>,
+    ) -> Vec<CodexOutcome> {
+        let mut index = session_codex::IndexState::new(session_id.clone(), saved);
+        let (mut entrypoint, mut cwd) = (Value::Null, Value::Null);
+        let mut outcomes = vec![];
+        for (position, line) in lines.iter().enumerate() {
+            let text = format!("{line}\n");
+            let rec = read(&text);
+            let outcome = codex_outcome(rec.as_ref(), &index, position, &entrypoint, &cwd);
+            if let Some(rec) = rec {
+                if index.accept(&rec) {
+                    match session_codex::normalize_with_context(&rec, position, &entrypoint, &cwd) {
+                        Ok(normal) => {
+                            entrypoint = get(&normal, "entrypoint").clone();
+                            if util::truthy(get(&normal, "cwd")) {
+                                cwd = get(&normal, "cwd").clone();
+                            }
+                        }
+                        Err(_) => {
+                            outcomes.push(outcome);
+                            return outcomes;
+                        }
+                    }
+                }
+                discard_record(rec);
+            }
+            outcomes.push(outcome);
+        }
+        outcomes
+    }
+
+    fn assert_same(lines: &[String], session_id: &Value, saved: Option<&Value>) {
+        let strict_run = run(lines, session_id, saved, strict);
+        let reduced_run = run(lines, session_id, saved, reduced);
+        assert_eq!(strict_run.len(), reduced_run.len());
+        for (n, (a, b)) in strict_run.iter().zip(&reduced_run).enumerate() {
+            assert!(a == b, "line {n} differs: {:.200}", lines[n]);
+        }
+    }
+
+    fn corpus() -> Vec<Value> {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vendor/memory-mcp/conformance/session_codex_v1.jsonl"
+        ))
+        .unwrap();
+        text.lines()
+            .skip(1)
+            .map(|l| json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn dumped(value: &Value) -> Vec<String> {
+        [
+            json::dumps_compact(value, true, false),
+            json::dumps_compact(value, false, false),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    #[test]
+    fn corpus_records_reduce_to_the_same_outcome() {
+        let mut checked = 0;
+        for vector in corpus() {
+            let input = get(&vector, "input");
+            if is(get(&vector, "op"), "normalize") {
+                for line in dumped(input) {
+                    let kwargs = get(&vector, "kwargs");
+                    let position = text(get(kwargs, "position"))
+                        .and_then(|p| p.parse().ok())
+                        .unwrap_or(0);
+                    let text = format!("{line}\n");
+                    for session_id in [Value::Null, string("child"), string("parent")] {
+                        let index = session_codex::IndexState::new(session_id, None);
+                        let args = (position, get(kwargs, "entrypoint"), get(kwargs, "cwd"));
+                        let a =
+                            codex_outcome(strict(&text).as_ref(), &index, args.0, args.1, args.2);
+                        let b =
+                            codex_outcome(reduced(&text).as_ref(), &index, args.0, args.1, args.2);
+                        assert!(a == b, "normalize vector differs: {line:.200}");
+                        checked += 1;
+                    }
+                }
+            } else {
+                let Value::Array(records) = get(input, "records") else {
+                    continue;
+                };
+                for ascii in [true, false] {
+                    let lines: Vec<String> = records
+                        .iter()
+                        .filter_map(|r| json::dumps_compact(r, ascii, false).ok())
+                        .collect();
+                    let saved = get(input, "saved");
+                    let saved = (!matches!(saved, Value::Null)).then_some(saved);
+                    assert_same(&lines, get(input, "session_id"), saved);
+                    checked += lines.len();
+                }
+            }
+        }
+        assert!(checked > 300, "{checked}");
+    }
+
+    #[test]
+    fn hostile_codex_lines_reduce_to_the_same_outcome() {
+        let bs = char::from(92u8);
+        let lone = format!("{bs}ud800");
+        let pair = escaped("\u{1f600}");
+        let mut lines: Vec<String> = vec![];
+        for id in [
+            r#""S""#,
+            r#""""#,
+            "1",
+            "1.0",
+            "true",
+            "null",
+            "[]",
+            r#"["S"]"#,
+            "{}",
+            r#"{"a":1}"#,
+        ] {
+            lines.push(format!(
+                r#"{{"type":"session_meta","payload":{{"id":{id},"cwd":"/w","source":"cli"}}}}"#
+            ));
+        }
+        for cwd in [
+            r#""/w""#,
+            r#""""#,
+            "0",
+            "7",
+            "0.0",
+            "[]",
+            "[1]",
+            "{}",
+            r#"{"a":1}"#,
+            "null",
+            "false",
+        ] {
+            lines.push(format!(
+                r#"{{"type":"session_meta","payload":{{"id":"S","cwd":{cwd}}}}}"#
+            ));
+            lines.push(format!(
+                r#"{{"type":"turn_context","payload":{{"cwd":{cwd}}}}}"#
+            ));
+        }
+        for source in [
+            r#""cli""#,
+            r#""vscode""#,
+            r#""other""#,
+            r#"{"subagent":{"x":1}}"#,
+            r#"{"subAgent":1,"x":2}"#,
+            r#"{"other":1}"#,
+            "{}",
+            "[]",
+            "3",
+        ] {
+            lines.push(format!(
+                r#"{{"type":"session_meta","payload":{{"id":"S","source":{source}}}}}"#
+            ));
+        }
+        for extra in [
+            r#","forked_from_id":"P""#,
+            r#","forked_from_id":{}"#,
+            r#","forked_from_id":[0]"#,
+            r#","ccs_index_start_ordinal":"3""#,
+            r#","ccs_index_start_ordinal":2,"subagent_history_start_ordinal":9"#,
+            r#","subagent_history_start_ordinal":-0"#,
+            r#","subagent_history_start_ordinal":[1]"#,
+        ] {
+            lines.push(format!(
+                r#"{{"type":"session_meta","payload":{{"id":"S"{extra}}}}}"#
+            ));
+        }
+        for thread in [r#""S""#, r#""T""#, "1", "[]"] {
+            lines.push(format!(
+                r#"{{"type":"event_msg","payload":{{"type":"thread_settings_applied","thread_id":{thread}}}}}"#
+            ));
+        }
+        for ordinal in [
+            "0",
+            "-0",
+            "007",
+            "5",
+            "1.5",
+            "1e3",
+            "NaN",
+            r#""3""#,
+            "null",
+            "[]",
+            &"9".repeat(40),
+        ] {
+            lines.push(format!(
+                r#"{{"type":"response_item","ordinal":{ordinal},"payload":{{"type":"message","role":"user","content":"needle","id":"m"}}}}"#
+            ));
+        }
+        let contents = [
+            r#""needle text""#.to_string(),
+            r#"[{"type":"input_text","text":"a"},{"type":"output_text","text":"b"},{"type":"image"},"x",{"text":"c","type":"text"},{"type":"text","text":7}]"#.to_string(),
+            r#""  # AGENTS.md instructions here""#.to_string(),
+            r#"[{"type":"input_text","text":"<environment_context>x"}]"#.to_string(),
+            format!(r#""lone {lone} and pair {pair}""#),
+            "7".to_string(),
+            "{}".to_string(),
+        ];
+        for content in &contents {
+            for role in [r#""user""#, r#""assistant""#, r#""system""#, "5"] {
+                for tail in [
+                    "",
+                    r#","id":"m1""#,
+                    r#","channel":"analysis""#,
+                    r#","id":"""#,
+                ] {
+                    lines.push(format!(
+                        r#"{{"type":"response_item","payload":{{"type":"message","role":{role},"content":{content}{tail}}}}}"#
+                    ));
+                }
+            }
+        }
+        for (kind, key) in [
+            ("function_call", "arguments"),
+            ("custom_tool_call", "input"),
+            ("function_call_output", "output"),
+            ("custom_tool_call_output", "output"),
+        ] {
+            for value in [
+                r#""plain""#.to_string(),
+                r#"{"cmd":["ls",{"deep":[1,2]}]}"#.to_string(),
+                format!(r#"{{"bad":"{lone}"}}"#),
+                format!(r#""{lone}""#),
+            ] {
+                for id in ["", r#","id":"c1""#] {
+                    lines.push(format!(
+                        r#"{{"type":"response_item","payload":{{"type":"{kind}","name":"n","{key}":{value}{id}}}}}"#
+                    ));
+                }
+            }
+        }
+        lines.push(format!(
+            r#"{{"type":"response_item","timestamp":"{lone}","payload":{{"type":"message","role":"user","content":"x"}}}}"#
+        ));
+        lines.push(format!(
+            r#"{{"type":"response_item","payload":{{"type":"message","role":"user","content":"x","id":"m","extra":"{lone}"}}}}"#
+        ));
+        lines.push(format!(r#"{{"{lone}":1,"type":"response_item","payload":{{"type":"message","role":"user","content":"x"}}}}"#));
+        lines.push(r#"{"type":"session-search-tombstone","cwd":"/t","message":{"content":"x"},"payload":{"a":1}}"#.to_string());
+        lines.push(format!(
+            r#"{{"{}":"response_item","payload":{{"{}":"message","role":"user","{}":"esc keys","id":"m"}}}}"#,
+            escaped("type"),
+            escaped("type"),
+            escaped("content")
+        ));
+        lines.push(format!(
+            r#"{{"type":"session_meta","payload":{{"{}":"S","c{}d":"/esc"}}}}"#,
+            escaped("id"),
+            escaped("w")
+        ));
+        for rejected in [
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"x","a":{"b":1,"b":2}}}"#.to_string(),
+            format!(r#"{{"type":"response_item","payload":{{"type":"function_call","arguments":[{}]}}}}"#, "9".repeat(4301)),
+            format!(r#"{{"type":"response_item","payload":{{"type":"function_call","output":"{bs}q"}}}}"#),
+            r#"{"type":"response_item","payload":{"type":"message"}} x"#.to_string(),
+            "[1,2]".to_string(),
+            r#""text""#.to_string(),
+        ] {
+            lines.push(rejected);
+        }
+        lines.push(format!(
+            r#"{{"type":"response_item","payload":{{"type":"message","role":"user","content":"deep","extra":{}1{}}}}}"#,
+            "[".repeat(300),
+            "]".repeat(300)
+        ));
+        let low = format!("{bs}udc00");
+        for id in [
+            "7",
+            "true",
+            "null",
+            "[]",
+            "[1]",
+            "{}",
+            r#"{"a":1}"#,
+            "NaN",
+            "Infinity",
+            "-Infinity",
+        ] {
+            for content in [format!(r#""x{lone}""#), r#""plain""#.to_string()] {
+                lines.push(format!(
+                    r#"{{"type":"response_item","payload":{{"type":"message","role":"user","content":{content},"id":{id}}}}}"#
+                ));
+            }
+            lines.push(format!(
+                r#"{{"type":"session_meta","payload":{{"id":{id},"forked_from_id":{id},"cwd":{id}}}}}"#
+            ));
+            lines.push(format!(
+                r#"{{"type":"event_msg","payload":{{"type":"thread_settings_applied","thread_id":{id}}}}}"#
+            ));
+        }
+        for surrogate in [
+            format!("{lone}{lone}{low}"),
+            format!("{low}{lone}"),
+            pair.clone(),
+            format!("{lone}x"),
+        ] {
+            lines.push(format!(
+                r#"{{"type":"response_item","payload":{{"type":"function_call","{surrogate}":1,"role":"{surrogate}","nested":{{"{surrogate}":[{{"k":"{surrogate}"}}]}}}}}}"#
+            ));
+            lines.push(format!(
+                r#"{{"type":"session_meta","payload":{{"id":"S","source":"{surrogate}","thread_id":"{surrogate}"}}}}"#
+            ));
+        }
+        lines.push(format!(
+            r#"{{"type":"session_meta","payload":{{"id":"S","source":{{"{}":1}}}}}}"#,
+            escaped("subagent")
+        ));
+        lines.push(format!(
+            r#"{{"type":"session_meta","payload":{{"id":"S","source":{{"sub{}":1}}}}}}"#,
+            escaped("Agent")
+        ));
+        lines.push(format!(
+            r#"{{"type":"{}","cwd":"/t","message":{{"content":"x"}}}}"#,
+            escaped("session-search-tombstone")
+        ));
+        lines.push(r#"{"type":"session-search-tombstone","cwd":"/a","cwd":"/b"}"#.to_string());
+        lines.push(format!(
+            r#"{{"type":"response_item","payload":{{"type":"message","{}":"user","{}":"analysis","content":"x"}}}}"#,
+            escaped("role"),
+            escaped("channel")
+        ));
+        assert!(
+            lines.iter().any(|l| l.contains(bs)),
+            "escapes must be literal"
+        );
+        for session_id in [string("S"), Value::Null] {
+            assert_same(&lines, &session_id, None);
+            for line in &lines {
+                assert_same(std::slice::from_ref(line), &session_id, None);
+            }
+        }
+    }
+
+    /// project_codex drops tool arguments and outputs because writing a
+    /// parsed value back cannot fail, except on an unpaired surrogate.
+    #[test]
+    fn writing_parsed_values_fails_only_on_unpaired_surrogates() {
+        let numbers = format!(
+            "[1e999999999999999999999,-1e999999999999999999999,1E-400,-0.0,-0,{},NaN,Infinity,-Infinity,0.5e-7,123456789012345678901234567890.5]",
+            "7".repeat(4000)
+        );
+        let value = strict(&format!("{{\"a\":{numbers}}}")).unwrap();
+        assert!(ccs_pytext::json_dumps_points(&value, false, false).is_ok());
+        assert!(ccs_pytext::json_dumps_points(&value, true, true).is_ok());
+        assert!(util::json_string(&value, false, true).is_ok());
+        let lone = strict(&format!("{{\"a\":\"{}ud800\"}}", char::from(92u8))).unwrap();
+        assert!(ccs_pytext::json_dumps_points(&lone, false, false).is_ok());
+        assert!(util::json_string(&lone, false, true).is_err());
+    }
+
+    /// What Records yielded before the reduction: every complete line loaded
+    /// strictly, accepted, normalized and carried forward.
+    fn reference_scan(
+        path: &Path,
+        bytes: &[u8],
+        session_id: &Value,
+        query: Option<&str>,
+    ) -> std::result::Result<Value, ()> {
+        let mut index = session_codex::IndexState::new(session_id.clone(), None);
+        let (mut entrypoint, mut cwd) = (Value::Null, Value::Null);
+        let mut normals = vec![];
+        for (position, raw) in bytes
+            .split_inclusive(|&b| b == b'\n')
+            .filter(|l| l.ends_with(b"\n"))
+            .enumerate()
+        {
+            let Some(rec) = strict(&ccs_pytext::decode_replace(raw)) else {
+                continue;
+            };
+            if !index.accept(&rec) {
+                continue;
+            }
+            let normal = session_codex::normalize_with_context(&rec, position, &entrypoint, &cwd)
+                .map_err(|_| ())?;
+            entrypoint = get(&normal, "entrypoint").clone();
+            if util::truthy(get(&normal, "cwd")) {
+                cwd = get(&normal, "cwd").clone();
+            }
+            normals.push(normal);
+        }
+        Ok(scan_records(path, query, 4, normals).value())
+    }
+
+    #[test]
+    fn records_read_codex_files_as_strict_loading_does() {
+        let lone = format!("{}ud800", char::from(92u8));
+        let lines = |parts: &[&str]| -> Vec<u8> { parts.concat().into_bytes() };
+        let mut invalid =
+            br#"{"type":"response_item","payload":{"type":"message","role":"user","content":"bad "#
+                .to_vec();
+        invalid.extend_from_slice(b"\xff needle\",\"id\":\"m9\"}}\n");
+        let files: Vec<Vec<u8>> = vec![
+            vec![],
+            [
+                lines(&[
+                    r#"{"type":"session_meta","payload":{"id":"S","cwd":"/w","source":"cli"}}"#, "\n",
+                    r#"{"type":"turn_context","payload":{"cwd":"/next"}}"#, "\r\n",
+                    r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"needle one","id":"m1"}}"#, "\n",
+                    r#"{"type":"turn_context","payload":{"cwd":7}}"#, "\n",
+                    r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"two needle"}]}}"#, "\n",
+                    r#"{"type":"response_item","payload":{"type":"function_call","arguments":{"cmd":["ls"]}}}"#, "\n",
+                    "[not a record]\n",
+                ]),
+                invalid.clone(),
+                lines(&[r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"partial needle"}}"#]),
+            ]
+            .concat(),
+            lines(&[
+                r#"{"type":"session_meta","payload":{"id":"S","forked_from_id":"P"}}"#, "\n",
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"inherited needle"}}"#, "\n",
+                r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"S"}}"#, "\n",
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"own needle"}}"#, "\n",
+            ]),
+            lines(&[
+                r#"{"type":"session_meta","payload":{"id":"S","cwd":"/w"}}"#, "\n",
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"before needle"}}"#, "\n",
+                &format!(r#"{{"type":"response_item","payload":{{"type":"function_call","arguments":{{"x":"{lone}"}}}}}}"#), "\n",
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"after needle"}}"#, "\n",
+            ]),
+        ];
+        let path = std::env::temp_dir().join(format!(
+            "ccs-codex-records-{}-{}.jsonl",
+            std::process::id(),
+            util::now_epoch().to_bits()
+        ));
+        let mut failures = 0;
+        for (n, bytes) in files.iter().enumerate() {
+            fs::write(&path, bytes).unwrap();
+            for session_id in [string("S"), Value::Null] {
+                for query in [None, Some("needle")] {
+                    let records = Records {
+                        reader: Some(BufReader::with_capacity(
+                            1 << 20,
+                            fs::File::open(&path).unwrap(),
+                        )),
+                        line: Vec::new(),
+                        index: Some(session_codex::IndexState::new(session_id.clone(), None)),
+                        position: 0,
+                        entrypoint: Value::Null,
+                        cwd: Value::Null,
+                        failure: None,
+                    };
+                    let got = scan_reader(&path, query, 4, records)
+                        .map(|s| s.value())
+                        .map_err(|_| ());
+                    let want = reference_scan(&path, bytes, &session_id, query);
+                    failures += usize::from(want.is_err());
+                    assert!(
+                        got == want,
+                        "file {n}, session {session_id:?}, query {query:?}"
+                    );
+                }
+            }
+        }
+        fs::remove_file(path).unwrap();
+        assert!(failures > 0, "the normalize failure case must be exercised");
     }
 }
 
