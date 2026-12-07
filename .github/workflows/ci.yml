@@ -52,6 +52,8 @@ jobs:
         run: |
           python3 crates/ccs/tests/ingest_oracle.py
           python3 crates/ccs/tests/ingest_mutations.py
+      - name: Worker filter mutation gate
+        run: python3 tools/mutate_workers.py
       - name: Resume function Python differential gate
         run: python3 crates/ccs/tests/resume_oracle.py
       - name: Rust CLI, auth, helper and state interoperability contracts

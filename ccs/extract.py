@@ -133,12 +133,22 @@ class LocalSession:
             self.mtime = os.stat(path).st_mtime
         except OSError:
             self.mtime = 0.0
+        self.first_user = None
+        self.custom_title = None
+        self.agent_name = None
 
     @property
     def interactive(self) -> bool:
         from . import session_codex
 
         return self.entrypoint in ("cli", "claude-desktop") or self.entrypoint in session_codex.INTERACTIVE
+
+    @property
+    def cos_worker(self) -> bool:
+        from . import workers
+
+        titles = [t for t in (self.custom_title, self.agent_name) if isinstance(t, str)]
+        return workers.is_worker(self.cwd_candidates, self.first_user, titles)
 
     @property
     def resume_cwd(self) -> str:
@@ -153,6 +163,7 @@ def scan(path: str, query: str | None = None, keep_last: int = 4) -> LocalSessio
     s = LocalSession(path)
     q = (query or "").casefold()
     titles = {"custom": None, "ai": None, "summary": None}
+    agent_name = None
     first_human = None
     for rec in iter_records(path):
         rtype = rec.get("type")
@@ -170,6 +181,8 @@ def scan(path: str, query: str | None = None, keep_last: int = 4) -> LocalSessio
             titles["ai"] = rec["aiTitle"]
         elif rtype == "summary" and isinstance(rec.get("summary"), str):
             titles["summary"] = rec["summary"]
+        elif rtype == "agent-name" and isinstance(rec.get("agentName"), str):
+            agent_name = rec["agentName"]
         text = record_text(rec)
         if not text:
             continue
@@ -180,6 +193,9 @@ def scan(path: str, query: str | None = None, keep_last: int = 4) -> LocalSessio
         s.last_texts.append((rtype, text))
         if len(s.last_texts) > keep_last:
             s.last_texts.pop(0)
+    s.first_user = first_human
+    s.custom_title = titles["custom"]
+    s.agent_name = agent_name
     title = titles["custom"] or titles["ai"] or titles["summary"] or first_human or ""
     s.title = " ".join(title.split())[:120]
     return s

@@ -308,6 +308,7 @@ pub fn search_body_query(q: &Query, flags: &str, opts: &Value, mode: Option<&str
         ),
         ("deep", Value::Bool(flags.contains('d'))),
         ("include_headless", Value::Bool(flags.contains('a'))),
+        ("include_workers", Value::Bool(flags.contains('a'))),
         (
             "include_sidechain",
             Value::Bool(truthy(get(opts, "sidechain"))),
@@ -335,8 +336,16 @@ pub fn local_search_query(
     opts: &Value,
     current: Option<&str>,
 ) -> Result<Vec<crate::extract::LocalSession>> {
+    local_search_query_counted(q, flags, opts, current).map(|(sessions, _)| sessions)
+}
+pub fn local_search_query_counted(
+    q: &Query,
+    flags: &str,
+    opts: &Value,
+    current: Option<&str>,
+) -> Result<(Vec<crate::extract::LocalSession>, usize)> {
     let cwd = text(get(opts, "cwd_prefix"));
-    crate::fallback::search_options_query(
+    crate::fallback::search_options_query_counted(
         q,
         &crate::fallback::SearchOptions {
             include_headless: flags.contains('a'),
@@ -425,12 +434,16 @@ fn server_rows(
     if truthy(&data) && !matches!(data, Value::Object(_)) {
         return Err(util::invalid("invalid server response"));
     }
+    let include_workers = request.flags.contains('a');
     let mut rows = vec![];
     if let Value::Array(sessions) = get(&data, "sessions") {
         for s in sessions {
             if !matches!(s, Value::Object(_))
                 || current_id(request.env).is_some_and(|id| util::is(get(s, "session_id"), id))
             {
+                continue;
+            }
+            if !include_workers && crate::workers::row_is_worker(s) {
                 continue;
             }
             rows.push(server_row(s, &cfg.host_label, util::now_epoch()));

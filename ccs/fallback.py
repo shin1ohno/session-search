@@ -91,11 +91,13 @@ def candidates(query: str, root: str | None = None, runner=None, which=None):
 
 
 def search(query: str, include_headless: bool = False, cwd_prefix: str | None = None, since_epoch: float | None = None,
-           exclude_session_id: str | None = None, root: str | None = None, runner=None, which=None):
+           exclude_session_id: str | None = None, root: str | None = None, runner=None, which=None,
+           stats: dict | None = None):
     """-> list of extract.LocalSession, newest first, matching `query` on `text` only."""
     q = (query or "").strip()
     short = len(q) < 2
     out = []
+    workers_hidden = 0
     for path in candidates(q, root, runner=runner, which=which):
         s = extract.scan(path, None if short else q)
         if not short and s.hits == 0:
@@ -108,5 +110,10 @@ def search(query: str, include_headless: bool = False, cwd_prefix: str | None = 
             continue
         if since_epoch is not None and s.mtime < since_epoch:
             continue
+        if not include_headless and s.cos_worker:
+            workers_hidden += 1
+            continue
         out.append(s)
+    if stats is not None:
+        stats["workers_hidden"] = workers_hidden
     return out

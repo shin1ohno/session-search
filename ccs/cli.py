@@ -36,7 +36,8 @@ def picker_parser(structured=False):
     p.add_argument("query", nargs="*", help="initial query")
     p.add_argument("--deep", action="store_true", help="include tool_text (ctrl-d toggles)")
     p.add_argument("--semantic", action="store_true", help="hybrid ranking from the first query (ctrl-s toggles)")
-    p.add_argument("--all", action="store_true", help="include headless sdk-* sessions (ctrl-a toggles)")
+    p.add_argument("--all", action="store_true",
+                   help="include headless sdk-* runs and Chief of Staff worker sessions (ctrl-a toggles)")
     p.add_argument("--sidechain", action="store_true", help="include subagent messages")
     p.add_argument("--here", action="store_true", help="restrict to sessions whose cwd is under $PWD")
     p.add_argument("--host", action="append", default=[], metavar="H", help="restrict to one host (repeatable)")
@@ -187,39 +188,55 @@ def _with_agent(session):
 
 def cmd_search(ns, out=None) -> int:
     """Noninteractive API for coding agents. stdout is one JSON object."""
-    from . import api as api_mod, config as config_mod, fallback, picker
+    from . import api as api_mod, config as config_mod, fallback, picker, workers
 
     out = out or sys.stdout
     flags, opts = pick_options(ns)
     q = " ".join(ns.query)
     current = util.current_session_id()
+    include_workers = "a" in flags
     try:
         if ns.offline:
             try:
                 host = config_mod.load().host_label
             except config_mod.ConfigError:
                 host = picker._host_label(None)
-            found = fallback.search(q, include_headless="a" in flags, cwd_prefix=opts.get("cwd_prefix"),
+            stats = {}
+            found = fallback.search(q, include_headless=include_workers, cwd_prefix=opts.get("cwd_prefix"),
                                     since_epoch=util.parse_ts(opts["since"]) if opts.get("since") else None,
-                                    exclude_session_id=current)
+                                    exclude_session_id=current, stats=stats)
+            workers_hidden = stats.get("workers_hidden", 0)
             if opts.get("hosts") and host not in opts["hosts"]:
                 found = []
+                workers_hidden = 0
             rows = [{"session_key": "local:" + s.path, "session_id": s.session_id,
                      "title": s.title, "cwd": s.cwd, "entrypoint": s.entrypoint,
                      "host": host, "agent": s.agent, "hit_count": s.hits,
                      "updated_at": util.iso(datetime.datetime.fromtimestamp(
                          s.mtime, datetime.timezone.utc))} for s in found[:ns.limit]]
-            data = {"sessions": rows, "degraded": "offline: local text only, at most 200 candidates per agent"}
+            data = {"sessions": rows, "degraded": "offline: local text only, at most 200 candidates per agent",
+                    "workers_hidden": workers_hidden}
         else:
             cfg = config_mod.load()
             body = picker.search_body(q, flags, opts)
-            body["limit"] = min(50, ns.limit + bool(current))
+            body["limit"] = min(50, ns.limit + bool(current)) if include_workers else picker.LIMIT
             resp = api_mod.Api(cfg, timeout=5).post("/search", body)
             if resp.status != 200 or not isinstance(resp.json(), dict):
                 raise api_mod.Unreachable("/search answered HTTP %d" % resp.status)
             data = resp.json()
-            data["sessions"] = [_with_agent(s) for s in data.get("sessions", [])
-                                if not current or s.get("session_id") != current][:ns.limit]
+            sessions = []
+            workers_hidden = 0
+            for s in data.get("sessions", []):
+                if not isinstance(s, dict):
+                    raise ValueError("invalid session mapping")
+                if current and s.get("session_id") == current:
+                    continue
+                if not include_workers and workers.row_is_worker(s):
+                    workers_hidden += 1
+                    continue
+                sessions.append(_with_agent(s))
+            data["sessions"] = sessions[:ns.limit]
+            data["workers_hidden"] = workers_hidden
         out.write(json.dumps(data, ensure_ascii=False) + "\n")
         return util.EXIT_OK
     except (api_mod.Unreachable, api_mod.AuthError, config_mod.ConfigError, fallback.FallbackUnavailable) as e:

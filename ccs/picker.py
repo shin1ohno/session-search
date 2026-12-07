@@ -31,7 +31,7 @@ import tempfile
 import time
 import urllib.request
 
-from . import api as api_mod, config as config_mod, extract, fallback, util
+from . import api as api_mod, config as config_mod, extract, fallback, util, workers
 
 TOGGLES = "sda"  # semantic, deep, all
 _PROMPT_RE = re.compile(r"^ccs(?::([sda]{1,3}))?> $")
@@ -189,6 +189,7 @@ def search_body(q: str, flags, opts: dict, mode: str | None = None) -> dict:
         "mode": mode or ("hybrid" if "s" in flags else "lexical"),
         "deep": "d" in flags,
         "include_headless": "a" in flags,
+        "include_workers": "a" in flags,
         "include_sidechain": bool(opts.get("sidechain")),
         "limit": LIMIT,
     }
@@ -226,9 +227,12 @@ def server_rows(cfg, api, q, flags, opts, env=None, mode=None, timeout=None) -> 
         raise api_mod.Unreachable("/search answered HTTP %d" % resp.status)
     data = resp.json() or {}
     me = util.current_session_id(env)
+    include_workers = "a" in flags
     rows = []
     for s in data.get("sessions") or []:
         if not isinstance(s, dict) or (me and s.get("session_id") == me):
+            continue
+        if not include_workers and workers.row_is_worker(s):
             continue
         rows.append(server_row(s, cfg.host_label))
     if data.get("degraded"):

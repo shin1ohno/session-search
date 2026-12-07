@@ -48,7 +48,7 @@ Sources below refer to the baseline commit, making line references stable.
 | Picker/search options | `--deep`, `--semantic`, `--all`, `--sidechain`, `--here`, repeated `--host`, `--since`, `--offline`, `--print`, `--fork`, `--version`; search also `--limit` in 1..50 | `ccs/cli.py:33–52` |
 | Other options | preview key/query; resume key/`--print`/`--fork`/`--to`/`--force`; ingest exactly one of `--file`/`--sweep`/`--backfill`, `--with-subagents` requiring `--file`, `--quiet`; purge key; internal callback arguments | `ccs/cli.py:55–87` |
 | Parsing | Unique long-option abbreviations such as `--sem`; negative-looking query words; duration suffix m/h/d/w; host-label validation | `ccs/cli.py:90–116`, `ccs/util.py:183–192` |
-| Search/preview | One JSON object followed by LF; Unicode unescaped; separators `, ` and `: `; stable key order and fields including `session_key`, `agent`, `degraded`; `local:` key format | `ccs/cli.py:181–250` |
+| Search/preview | One JSON object followed by LF; Unicode unescaped; separators `, ` and `: `; stable key order and fields including `session_key`, `agent`, `degraded`, `workers_hidden`; `local:` key format | `ccs/cli.py:181–250` |
 | Status | Preserve line order; server JSON sorted with ASCII escapes; future token line is D8 | `ccs/cli.py:149–178` |
 | Purge/ingest | Purge JSON sorted with ASCII escapes; ingest `ccs ingest: {...}` sorted, suppressed by `--quiet` | `ccs/cli.py:281`, `ccs/ingest.py:567` |
 | Resume print | Shell-quoted `cd <cwd> && claude --resume <sid>` or `codex resume`/`fork`; actual execution uses the same local cwd and argv | `ccs/resume.py:48–52` |
@@ -291,3 +291,31 @@ grant continues, and keystrokes after it completes receive server rows. A previe
 wait expiry similarly returns its unreachable banner without a breaker failure.
 Only the typed waiter deadline receives this treatment; failed grants, transport
 errors and non-2xx responses retain their existing breaker behavior.
+
+### Chief of Staff worker filtering (`workers_hidden` and `include_workers`)
+
+Both Python and Rust clients classify Chief of Staff worker sessions using the
+shared C-WORKER predicate (with shared test vectors in
+`tests/fixtures/cos_worker_vectors.json`):
+
+- **P1**: any `cwd` candidate (`cwd`, `relocatedCwd`, or server `cwd`/`resume_cwd`)
+  contains the path segment `/.local/state/chief-of-staff/`.
+- **P2**: the first non-meta user message (after leading whitespace) matches
+  `^You are the [A-Za-z -]{0,40}(?:worker|reviewer) for (?:task [0-9a-f]{16}\b|Chief of Staff)`.
+  For server rows, which carry no first user message, `title` is tested instead.
+  For Codex rollouts, P1 and P2 apply to the `session_codex`-normalized first user message.
+- **P3**: the `custom-title` (`customTitle`) or `agent-name` (`agentName`) — or
+  `title` on server rows — matches the C-NAME recognizer
+  `^cos-(?:[a-z][a-z0-9]*(?:-[a-z0-9]+)*-)?([0-9a-f]{8}|[0-9a-f]{16})-([1-9][0-9]{0,2})$`.
+
+Worker filtering folds under `--all` / `ctrl-a` (flag `a`):
+
+- `POST /search` sends `"include_workers": <bool>` alongside `"include_headless"`
+  (both equal to flag `a`). Today's server ignores unknown keys.
+- Without `--all`, `ccs search` requests `limit: 50` from `/search`, drops rows
+  matching `row_is_worker`, trims to the requested `--limit`, and sets
+  `"workers_hidden": <int>` in the JSON output. Offline `ccs search --offline`
+  filters local sessions matching `cos_worker` and also sets `"workers_hidden"`.
+  With `--all`, worker sessions are kept and `"workers_hidden"` is `0`.
+- Picker callbacks (`_backend`, `_fuse`, online and offline) hide worker rows by
+  default, show them when `a` is active, and print no extra banner row.

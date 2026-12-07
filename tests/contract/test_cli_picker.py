@@ -111,7 +111,7 @@ class OutputContract(ClientCase):
         self.addCleanup(srv.close)
         self.write_config(srv.base)
         out = self.good("search", "query", "--sem").stdout
-        self.assertEqual(out, json.dumps(payload, ensure_ascii=False) + "\n")
+        self.assertEqual(out, json.dumps(dict(payload, workers_hidden=0), ensure_ascii=False) + "\n")
         self.assertEqual(srv.of("/search")[0]["body"]["mode"], "hybrid")
 
     def test_status_order_and_sorted_server_json(self):
