@@ -275,6 +275,12 @@ pub fn search_options_query(
     query: &crate::query::Query,
     options: &SearchOptions<'_>,
 ) -> Result<Vec<extract::LocalSession>> {
+    search_options_query_counted(query, options).map(|(sessions, _)| sessions)
+}
+pub fn search_options_query_counted(
+    query: &crate::query::Query,
+    options: &SearchOptions<'_>,
+) -> Result<(Vec<extract::LocalSession>, usize)> {
     let query = query.trimmed();
     let short = query.points().len() < 2;
     let paths = candidates_query(&query, options.root)?;
@@ -283,27 +289,35 @@ pub fn search_options_query(
         if short { &[] } else { query.points() },
         SCAN_THREADS,
     );
-    Ok(sessions?
-        .into_iter()
-        .filter(|s| {
-            (short || s.hits > 0)
-                && !options
-                    .exclude_session_id
-                    .is_some_and(|id| !id.is_empty() && s.session_id == id)
-                && (options.include_headless || s.interactive())
-                && !options.cwd_prefix.is_some_and(|prefix| {
-                    let exact: Vec<_> = prefix.chars().map(u32::from).collect();
-                    let directory: Vec<_> = format!("{}/", prefix.trim_end_matches('/'))
-                        .chars()
-                        .map(u32::from)
-                        .collect();
-                    !prefix.is_empty()
-                        && s.cwd_points() != exact
-                        && !s.cwd_points().starts_with(&directory)
-                })
-                && !options.since_epoch.is_some_and(|epoch| s.mtime < epoch)
-        })
-        .collect())
+    let mut out = Vec::new();
+    let mut workers_hidden = 0usize;
+    for s in sessions? {
+        if !((short || s.hits > 0)
+            && !options
+                .exclude_session_id
+                .is_some_and(|id| !id.is_empty() && s.session_id == id)
+            && (options.include_headless || s.interactive())
+            && !options.cwd_prefix.is_some_and(|prefix| {
+                let exact: Vec<_> = prefix.chars().map(u32::from).collect();
+                let directory: Vec<_> = format!("{}/", prefix.trim_end_matches('/'))
+                    .chars()
+                    .map(u32::from)
+                    .collect();
+                !prefix.is_empty()
+                    && s.cwd_points() != exact
+                    && !s.cwd_points().starts_with(&directory)
+            })
+            && !options.since_epoch.is_some_and(|epoch| s.mtime < epoch))
+        {
+            continue;
+        }
+        if !options.include_headless && s.cos_worker() {
+            workers_hidden += 1;
+            continue;
+        }
+        out.push(s);
+    }
+    Ok((out, workers_hidden))
 }
 /// The existing value boundary accepts the Python search keyword names.
 pub fn search(query: &Value) -> Result<Value> {

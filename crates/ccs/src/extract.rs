@@ -148,7 +148,7 @@ fn discard_record(value: Value) {
 }
 
 /// The top-level string fields scan_records_points reads from a Claude record.
-const CLAUDE_STRINGS: [&str; 7] = [
+const CLAUDE_STRINGS: [&str; 8] = [
     "type",
     "cwd",
     "entrypoint",
@@ -156,6 +156,7 @@ const CLAUDE_STRINGS: [&str; 7] = [
     "customTitle",
     "aiTitle",
     "summary",
+    "agentName",
 ];
 
 /// A Claude record reduced to what scan_records_points and
@@ -615,6 +616,9 @@ pub struct LocalSession {
     pub hits: usize,
     pub last_texts: VecDeque<(String, String)>,
     pub mtime: f64,
+    pub first_user: Option<String>,
+    pub custom_title: Option<String>,
+    pub agent_name: Option<String>,
     // UTF-8 fields above are display projections. JSON consumers use value(),
     // which retains Python's full code-point strings rather than these views.
     source: LocalText,
@@ -626,12 +630,26 @@ struct LocalText {
     cwd_candidates: Vec<Vec<u32>>,
     entrypoint: Option<Vec<u32>>,
     last_texts: VecDeque<(String, Vec<u32>)>,
+    first_user: Option<Vec<u32>>,
+    custom_title: Option<Vec<u32>>,
+    agent_name: Option<Vec<u32>>,
 }
 impl LocalSession {
     pub fn interactive(&self) -> bool {
         self.entrypoint.as_deref().is_some_and(|e| {
             ["cli", "claude-desktop"].contains(&e) || session_codex::INTERACTIVE.contains(&e)
         })
+    }
+    pub fn cos_worker(&self) -> bool {
+        let cwds: Vec<&str> = self.cwd_candidates.iter().map(String::as_str).collect();
+        let mut titles = Vec::new();
+        if let Some(title) = self.custom_title.as_deref() {
+            titles.push(title);
+        }
+        if let Some(name) = self.agent_name.as_deref() {
+            titles.push(name);
+        }
+        crate::workers::is_worker(&cwds, self.first_user.as_deref(), &titles)
     }
     pub fn resume_cwd(&self) -> &str {
         self.cwd_candidates
@@ -700,6 +718,30 @@ impl LocalSession {
                 ),
             ),
             ("mtime", number(format!("{:?}", self.mtime))),
+            (
+                "first_user",
+                self.source
+                    .first_user
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            ),
+            (
+                "custom_title",
+                self.source
+                    .custom_title
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            ),
+            (
+                "agent_name",
+                self.source
+                    .agent_name
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            ),
             ("interactive", Value::Bool(self.interactive())),
             (
                 "resume_cwd",
@@ -785,10 +827,14 @@ fn scan_records_points(
         hits: 0,
         last_texts: VecDeque::new(),
         mtime: mtime(path),
+        first_user: None,
+        custom_title: None,
+        agent_name: None,
         source: LocalText::default(),
     };
     let query = ccs_pytext::casefold_points(query);
     let mut titles = [None, None, None];
+    let mut agent_name = None;
     let mut first = None;
     for rec in records {
         if s.source.cwd.is_empty() {
@@ -819,6 +865,11 @@ fn scan_records_points(
                 }
             }
         }
+        if is(get(&rec, "type"), "agent-name") {
+            if let Some(name) = points(get(&rec, "agentName")) {
+                agent_name = Some(name.to_vec());
+            }
+        }
         let content = record_text_points(&rec);
         if content.is_empty() {
             discard_record(rec);
@@ -842,6 +893,9 @@ fn scan_records_points(
         }
         discard_record(rec);
     }
+    s.source.first_user = first.clone();
+    s.source.custom_title = titles[0].clone();
+    s.source.agent_name = agent_name;
     let title = titles
         .into_iter()
         .flatten()
@@ -862,6 +916,9 @@ fn scan_records_points(
         .map(|s| display_points(s))
         .collect();
     s.entrypoint = s.source.entrypoint.as_ref().map(|s| display_points(s));
+    s.first_user = s.source.first_user.as_ref().map(|s| display_points(s));
+    s.custom_title = s.source.custom_title.as_ref().map(|s| display_points(s));
+    s.agent_name = s.source.agent_name.as_ref().map(|s| display_points(s));
     s.last_texts = s
         .source
         .last_texts
@@ -998,6 +1055,83 @@ mod tests {
             &loads_strict(r#""custom\udfff title""#).unwrap()
         );
         assert_eq!(get(&value, "last_texts"), &Value::Array(vec![]));
+    }
+
+    #[test]
+    fn cos_worker_transcript_classification() {
+        let worker_ai = [
+            object([
+                ("type", string("user")),
+                ("cwd", string("/work/demo")),
+                ("entrypoint", string("cli")),
+                (
+                    "message",
+                    object([(
+                        "content",
+                        string(
+                            "You are the execution worker for task e0a62bfa274f4baf, attempt 1.",
+                        ),
+                    )]),
+                ),
+            ]),
+            object([
+                ("type", string("ai-title")),
+                ("aiTitle", string("Friendly summary")),
+            ]),
+        ];
+        let s = scan_records(Path::new("/session.jsonl"), None, 4, worker_ai);
+        assert_eq!(s.title, "Friendly summary");
+        assert!(s.cos_worker());
+
+        let worker_agent_name = [
+            object([
+                ("type", string("user")),
+                ("cwd", string("/work/demo")),
+                ("entrypoint", string("cli")),
+                ("message", object([("content", string("ordinary prompt"))])),
+            ]),
+            object([
+                ("type", string("agent-name")),
+                ("agentName", string("cos-b4-01234567-1")),
+            ]),
+        ];
+        assert!(scan_records(Path::new("/session.jsonl"), None, 4, worker_agent_name).cos_worker());
+
+        let later_opener = [
+            object([
+                ("type", string("user")),
+                ("cwd", string("/work/demo")),
+                ("entrypoint", string("cli")),
+                ("message", object([("content", string("ordinary first"))])),
+            ]),
+            object([
+                ("type", string("user")),
+                (
+                    "message",
+                    object([(
+                        "content",
+                        string(
+                            "You are the execution worker for task e0a62bfa274f4baf, attempt 1.",
+                        ),
+                    )]),
+                ),
+            ]),
+        ];
+        assert!(!scan_records(Path::new("/session.jsonl"), None, 4, later_opener).cos_worker());
+
+        let ai_only = [
+            object([
+                ("type", string("user")),
+                ("cwd", string("/work/demo")),
+                ("entrypoint", string("cli")),
+                ("message", object([("content", string("ordinary first"))])),
+            ]),
+            object([
+                ("type", string("ai-title")),
+                ("aiTitle", string("cos-b4-01234567-1")),
+            ]),
+        ];
+        assert!(!scan_records(Path::new("/session.jsonl"), None, 4, ai_only).cos_worker());
     }
 }
 
@@ -1709,7 +1843,7 @@ mod projection_tests {
 
     #[test]
     fn escaped_keys_and_boundaries_match_strict_loading() {
-        let template = r#"{"type":"user","cwd":"/w","entrypoint":"cli","relocatedCwd":"/r","customTitle":"T","aiTitle":"A","summary":"S","isMeta":true,"isCompactSummary":true,"message":{"role":"user","content":[{"type":"text","text":"hi needle"}]}}"#;
+        let template = r#"{"type":"user","cwd":"/w","entrypoint":"cli","relocatedCwd":"/r","customTitle":"T","aiTitle":"A","summary":"S","agentName":"N","isMeta":true,"isCompactSummary":true,"message":{"role":"user","content":[{"type":"text","text":"hi needle"}]}}"#;
         let mut lines = vec![template.to_string()];
         for key in [
             "type",
@@ -1719,6 +1853,7 @@ mod projection_tests {
             "customTitle",
             "aiTitle",
             "summary",
+            "agentName",
             "isMeta",
             "isCompactSummary",
             "message",

@@ -59,7 +59,7 @@ class ParsingOracle(ClientCase):
                     if command == "search":
                         body = srv.of("/search")[-1]["body"]
                         oracle = picker.search_body(" ".join(ns.query), flags, opts)
-                        oracle["limit"] = ns.limit
+                        oracle["limit"] = ns.limit if "a" in flags else picker.LIMIT
                         if "since" in oracle:
                             self.assertTrue(body.pop("since").endswith("Z"))
                             oracle.pop("since")

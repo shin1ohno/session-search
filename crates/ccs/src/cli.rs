@@ -39,7 +39,9 @@ fn picker_command(structured: bool) -> Command {
         .args([
             flag("deep"),
             flag("semantic"),
-            flag("all"),
+            flag("all").help(
+                "include headless sdk-* runs and Chief of Staff worker sessions (ctrl-a toggles)",
+            ),
             flag("sidechain"),
             flag("here"),
             flag("offline"),
@@ -270,14 +272,16 @@ fn response_object(response: crate::api::Response, route: &str) -> Result<Value>
 fn search(matches: &ArgMatches, query: &Query, flags: &str, opts: &Value) -> Result<ExitStatus> {
     let limit = *matches.get_one::<i64>("limit").unwrap() as usize;
     let current = util::current_session_id().filter(|id| !id.is_empty());
+    let include_workers = flags.contains('a');
     let data = if matches.get_flag("offline") {
         let cfg = Config::load(None).ok();
         let host = crate::picker::host_label(cfg.as_ref());
-        let found = crate::picker::local_search_query(query, flags, opts, current.as_deref())?;
-        let found = if crate::picker::host_selected(opts, &host) {
-            found
+        let (found, workers_hidden) =
+            crate::picker::local_search_query_counted(query, flags, opts, current.as_deref())?;
+        let (found, workers_hidden) = if crate::picker::host_selected(opts, &host) {
+            (found, workers_hidden)
         } else {
-            vec![]
+            (vec![], 0)
         };
         let sessions = found
             .into_iter()
@@ -306,6 +310,7 @@ fn search(matches: &ArgMatches, query: &Query, flags: &str, opts: &Value) -> Res
                 "degraded",
                 string("offline: local text only, at most 200 candidates per agent"),
             ),
+            ("workers_hidden", number(workers_hidden)),
         ])
     } else {
         let cfg = Config::load(None).map_err(unavailable)?;
@@ -313,33 +318,46 @@ fn search(matches: &ArgMatches, query: &Query, flags: &str, opts: &Value) -> Res
             return Err(util::invalid("invalid UTF-8 query"));
         }
         let mut body = crate::picker::search_body_query(query, flags, opts, None);
-        set(
-            &mut body,
-            "limit",
-            number((limit + usize::from(current.is_some())).min(50)),
-        );
+        let request_limit = if include_workers {
+            (limit + usize::from(current.is_some())).min(50)
+        } else {
+            50
+        };
+        set(&mut body, "limit", number(request_limit));
         let mut api = Api::with_timeout(cfg, Duration::from_secs(5));
         let mut data = response_object(
             api.post("/search", &body, false, None)
                 .map_err(unavailable)?,
             "/search",
         )?;
+        let mut workers_hidden = 0usize;
         let sessions = match get(&data, "sessions") {
-            Value::Array(rows) => rows
-                .iter()
-                .filter(|s| {
-                    current
+            Value::Array(rows) => {
+                let mut kept = Vec::new();
+                for s in rows {
+                    if !matches!(s, Value::Object(_)) {
+                        return Err(util::invalid("invalid session mapping"));
+                    }
+                    if current
                         .as_ref()
-                        .is_none_or(|id| !util::is(get(s, "session_id"), id))
-                })
-                .take(limit)
-                .cloned()
-                .map(with_agent)
-                .collect::<Result<Vec<_>>>()?,
+                        .is_some_and(|id| util::is(get(s, "session_id"), id))
+                    {
+                        continue;
+                    }
+                    if !include_workers && crate::workers::row_is_worker(s) {
+                        workers_hidden += 1;
+                        continue;
+                    }
+                    kept.push(with_agent(s.clone())?);
+                }
+                kept.truncate(limit);
+                kept
+            }
             Value::Null if !util::has(&data, "sessions") => vec![],
             _ => return Err(util::invalid("invalid sessions")),
         };
         set(&mut data, "sessions", Value::Array(sessions));
+        set(&mut data, "workers_hidden", number(workers_hidden));
         data
     };
     json_output(&data, false, false)?;

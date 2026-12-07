@@ -77,9 +77,10 @@ class FzfArgv(HomeCase):
         b = picker.search_body("x", {"d", "a"}, {"sidechain": True, "hosts": ["mini"], "cwd_prefix": "/w",
                                                  "since": "2026-01-01T00:00:00Z"})
         self.assertEqual(b, {"q": "", "mode": "lexical", "deep": True, "include_headless": True,
-                             "include_sidechain": True, "limit": 50, "hosts": ["mini"], "cwd_prefix": "/w",
-                             "since": "2026-01-01T00:00:00Z"})
+                             "include_workers": True, "include_sidechain": True, "limit": 50,
+                             "hosts": ["mini"], "cwd_prefix": "/w", "since": "2026-01-01T00:00:00Z"})
         self.assertEqual(picker.search_body("ab", {"s"}, {})["mode"], "hybrid")
+        self.assertFalse(picker.search_body("ab", set(), {})["include_workers"])
 
 
 if __name__ == "__main__":

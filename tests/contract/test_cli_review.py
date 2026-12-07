@@ -29,9 +29,12 @@ class CliReview(ClientCase):
     def test_empty_current_session_does_not_expand_limit_or_drop_rows(self):
         server = self.server({"sessions": [{"session_id": "", "session_key": "empty"},
                                            {"session_id": "other", "session_key": "other"}]})
-        result = self.good("search", "--limit", "3", "query", env={"CODEX_THREAD_ID": ""})
+        result = self.good("search", "--all", "--limit", "3", "query", env={"CODEX_THREAD_ID": ""})
         self.assertEqual(server.of("/search")[-1]["body"]["limit"], 3)
         self.assertEqual([r["session_key"] for r in json.loads(result.stdout.decode("utf-8", "surrogateescape") if isinstance(result.stdout, bytes) else result.stdout)["sessions"]], ["empty", "other"])
+        result_default = self.good("search", "--limit", "3", "query", env={"CODEX_THREAD_ID": ""})
+        self.assertEqual(server.of("/search")[-1]["body"]["limit"], 50)
+        self.assertEqual([r["session_key"] for r in json.loads(result_default.stdout.decode("utf-8", "surrogateescape") if isinstance(result_default.stdout, bytes) else result_default.stdout)["sessions"]], ["empty", "other"])
 
     def test_since_before_year_one_is_internal_error_without_request(self):
         server = self.server({"sessions": []})
@@ -63,7 +66,7 @@ class CliReview(ClientCase):
                         self.assertEqual(server.requests, [])
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
-                        expected = {"q": "", "mode": "lexical", "deep": False, "include_headless": False, "include_sidechain": False, "limit": 50}
+                        expected = {"q": "", "mode": "lexical", "deep": False, "include_headless": False, "include_workers": False, "include_sidechain": False, "limit": 50}
                         self.assertEqual(server.of("/search")[-1]["raw"], json.dumps(expected, ensure_ascii=False, separators=(",", ":")).encode())
                     server.requests.clear()
         result = subprocess.run(self.command + ["_preview", "remote", b"query\xff"], env=self.env,

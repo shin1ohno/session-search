@@ -16,6 +16,7 @@ pub mod resume;
 pub mod session_codex;
 pub mod token;
 pub mod util;
+pub mod workers;
 
 pub fn buildinfo() -> String {
     format!(

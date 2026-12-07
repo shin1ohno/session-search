@@ -1,0 +1,374 @@
+{
+  "version": 1,
+  "predicate": [
+    {
+      "id": "p1_task_dir_cwd",
+      "cwd_candidates": ["/home/u/.local/state/chief-of-staff/e0a62bfa274f4baf"],
+      "first_user": "ordinary prompt",
+      "titles": [],
+      "expected": true
+    },
+    {
+      "id": "p1_nested_regression_dir",
+      "cwd_candidates": ["/home/u/.local/state/chief-of-staff/e0a62bfa274f4baf/regression/case1"],
+      "first_user": "ordinary prompt",
+      "titles": [],
+      "expected": true
+    },
+    {
+      "id": "p1_relocated_cwd_candidate",
+      "cwd_candidates": [
+        "/work/demo",
+        "/home/u/.local/state/chief-of-staff/worktrees/0123456789abcdef"
+      ],
+      "first_user": "ordinary prompt",
+      "titles": [],
+      "expected": true
+    },
+    {
+      "id": "p2_execution_worker_task",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "You are the execution worker for task e0a62bfa274f4baf, attempt 1.",
+      "titles": [],
+      "expected": true
+    },
+    {
+      "id": "p2_reviewer_task",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "You are the read-only reviewer for task e0a62bfa274f4baf, attempt 2.",
+      "titles": [],
+      "expected": true
+    },
+    {
+      "id": "p2_worker_chief_of_staff",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "You are the execution worker for Chief of Staff.",
+      "titles": [],
+      "expected": true
+    },
+    {
+      "id": "p2_bare_worker_chief_of_staff",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "You are the worker for Chief of Staff",
+      "titles": [],
+      "expected": true
+    },
+    {
+      "id": "p2_leading_whitespace",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "  \n\t\u2003You are the planning worker for task 0123456789abcdef\nmore",
+      "titles": [],
+      "expected": true
+    },
+    {
+      "id": "p2_role_40_chars",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "You are the aaaa-bbbb-cccc-dddd-eeee-ffff-gggg-hhhh-worker for task 0123456789abcdef",
+      "titles": [],
+      "expected": true
+    },
+    {
+      "id": "p3_new_8hex_with_slug",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-plan-01234567-1"],
+      "expected": true
+    },
+    {
+      "id": "p3_new_8hex_long_slug_16",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-session-filter01-01234567-12"],
+      "expected": true
+    },
+    {
+      "id": "p3_new_8hex_no_slug",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-01234567-1"],
+      "expected": true
+    },
+    {
+      "id": "p3_new_8hex_attempt_999",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-b4-abcdef01-999"],
+      "expected": true
+    },
+    {
+      "id": "p3_legacy_16hex",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-e0a62bfa274f4baf-1"],
+      "expected": true
+    },
+    {
+      "id": "p3_legacy_16hex_with_slug",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-plan-e0a62bfa274f4baf-3"],
+      "expected": true
+    },
+    {
+      "id": "p3_second_title_agent_name",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["Human custom title", "cos-b4-01234567-1"],
+      "expected": true
+    },
+    {
+      "id": "neg_p1_sibling_dir",
+      "cwd_candidates": ["/home/u/.local/state/chief-of-staff-old/e0a62bfa274f4baf"],
+      "first_user": "ordinary prompt",
+      "titles": [],
+      "expected": false
+    },
+    {
+      "id": "neg_p1_tmp_dir",
+      "cwd_candidates": ["/tmp/chief-of-staff/e0a62bfa274f4baf"],
+      "first_user": "ordinary prompt",
+      "titles": [],
+      "expected": false
+    },
+    {
+      "id": "neg_p1_no_trailing_slash_segment",
+      "cwd_candidates": ["/home/u/.local/state/chief-of-staff"],
+      "first_user": "ordinary prompt",
+      "titles": [],
+      "expected": false
+    },
+    {
+      "id": "neg_p2_quoted_mid_message",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "The brief said: You are the execution worker for task e0a62bfa274f4baf, attempt 1.",
+      "titles": [],
+      "expected": false
+    },
+    {
+      "id": "neg_p2_second_line",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "Line one\nYou are the execution worker for task e0a62bfa274f4baf, attempt 1.",
+      "titles": [],
+      "expected": false
+    },
+    {
+      "id": "neg_p2_later_user_message_only",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "Please review this PR",
+      "titles": [],
+      "expected": false
+    },
+    {
+      "id": "neg_p2_17hex_boundary",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "You are the execution worker for task e0a62bfa274f4bafa, attempt 1.",
+      "titles": [],
+      "expected": false
+    },
+    {
+      "id": "neg_p2_8hex_not_16hex",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "You are the execution worker for task e0a62bfa, attempt 1.",
+      "titles": [],
+      "expected": false
+    },
+    {
+      "id": "neg_p2_role_41_chars",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "You are the aaaa-bbbb-cccc-dddd-eeee-ffff-gggg-hhhh-xworker for task 0123456789abcdef",
+      "titles": [],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_prefix_x_cos_16hex",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["x-cos-e0a62bfa274f4baf-1"],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_prefix_x_cos_8hex",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["x-cos-01234567-1"],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_prefix_x_cos_slug",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["x-cos-plan-01234567-1"],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_missing_attempt_16hex",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-e0a62bfa274f4baf"],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_missing_attempt_8hex",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-01234567"],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_12hex_invalid_length",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-0123456789ab-1"],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_attempt_zero",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-01234567-0"],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_attempt_4digits",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-01234567-1000"],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_uppercase_slug",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-Plan-01234567-1"],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_leading_digit_slug",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-1plan-01234567-1"],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_double_hyphen_slug",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-a--b-01234567-1"],
+      "expected": false
+    },
+    {
+      "id": "neg_p3_trailing_newline",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "ordinary prompt",
+      "titles": ["cos-01234567-1\n"],
+      "expected": false
+    },
+    {
+      "id": "neg_ai_title_only_ordinary_first",
+      "cwd_candidates": ["/work/demo"],
+      "first_user": "Fix the sidebar layout",
+      "titles": [],
+      "expected": false
+    },
+    {
+      "id": "neg_empty",
+      "cwd_candidates": [],
+      "first_user": null,
+      "titles": [],
+      "expected": false
+    }
+  ],
+  "server_row": [
+    {
+      "id": "row_p1_cwd",
+      "row": {
+        "cwd": "/home/u/.local/state/chief-of-staff/e0a62bfa274f4baf",
+        "title": "Summary"
+      },
+      "expected": true
+    },
+    {
+      "id": "row_p1_resume_cwd",
+      "row": {
+        "cwd": "/work/demo",
+        "resume_cwd": "/home/u/.local/state/chief-of-staff/e0a62bfa274f4baf/sub",
+        "title": "Summary"
+      },
+      "expected": true
+    },
+    {
+      "id": "row_p2_title_opener",
+      "row": {
+        "cwd": "/work/demo",
+        "title": "You are the execution worker for task e0a62bfa274f4baf, attempt 1."
+      },
+      "expected": true
+    },
+    {
+      "id": "row_p2_title_cos",
+      "row": {
+        "cwd": "/work/demo",
+        "title": "You are the execution worker for Chief of Staff"
+      },
+      "expected": true
+    },
+    {
+      "id": "row_p3_title_8hex",
+      "row": {
+        "cwd": "/work/demo",
+        "title": "cos-b4-01234567-1"
+      },
+      "expected": true
+    },
+    {
+      "id": "row_p3_title_16hex",
+      "row": {
+        "cwd": "/work/demo",
+        "title": "cos-e0a62bfa274f4baf-1"
+      },
+      "expected": true
+    },
+    {
+      "id": "row_neg_ordinary",
+      "row": {
+        "cwd": "/work/demo",
+        "resume_cwd": "/work/demo",
+        "title": "Investigate search ranking"
+      },
+      "expected": false
+    },
+    {
+      "id": "row_neg_sibling_cwd",
+      "row": {
+        "cwd": "/home/u/.local/state/chief-of-staff-old/e0a62bfa274f4baf",
+        "title": "ordinary"
+      },
+      "expected": false
+    },
+    {
+      "id": "row_neg_quoted_title",
+      "row": {
+        "cwd": "/work/demo",
+        "title": "Quote: You are the execution worker for task e0a62bfa274f4baf"
+      },
+      "expected": false
+    },
+    {
+      "id": "row_neg_x_cos_title",
+      "row": {
+        "cwd": "/work/demo",
+        "title": "x-cos-01234567-1"
+      },
+      "expected": false
+    },
+    {
+      "id": "row_neg_null_fields",
+      "row": {
+        "cwd": null,
+        "resume_cwd": null,
+        "title": null
+      },
+      "expected": false
+    }
+  ]
+}
