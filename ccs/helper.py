@@ -123,7 +123,8 @@ class Helper:
 
     # --- request handling ---------------------------------------------------------
     def api(self, cfg):
-        key = (cfg.endpoint, cfg.auth_type, getattr(cfg, "client_id", None), getattr(cfg, "token_url", None))
+        key = (cfg.endpoint, cfg.auth_type, getattr(cfg, "client_id", None), getattr(cfg, "token_url", None),
+               tuple(getattr(cfg, "header_command", None) or ()))
         with self._lock:
             if self._api is None or self._api_key != key:
                 self._api = self._factory(cfg)

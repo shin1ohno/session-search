@@ -7,6 +7,12 @@ Auth:
     life of the process only and refreshed once on a 401.
   tailnet — work hosts. No Authorization header; the box's proxy derives the
     identity from the tailnet connection.
+  header_command — a host whose proxy wants a signed header (work-pro's
+    work-store container). The configured command runs without a shell, its
+    stdout must be one JSON object of header name -> value, and those headers
+    go on every request. Cached for the life of the process, re-run once on a
+    401. A failing command, or output that is not such an object, raises
+    AuthError before anything is sent; no message ever carries a header value.
 """
 
 from __future__ import annotations
@@ -14,6 +20,8 @@ from __future__ import annotations
 import base64
 import gzip
 import json
+import re
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -22,6 +30,11 @@ import urllib.request
 from . import VERSION, util
 
 USER_AGENT = "ccs/%s" % VERSION
+HEADER_COMMAND_TIMEOUT = 10.0
+# Framing and identity headers the client sets itself; a helper may not replace them.
+_RESERVED_HEADERS = {"host", "content-length", "content-type", "content-encoding", "transfer-encoding",
+                     "connection", "user-agent", "accept"}
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$")
 
 
 class Unreachable(Exception):
@@ -79,6 +92,7 @@ class Api:
         self.config = config
         self.timeout = timeout
         self._token = None
+        self._headers = None
 
     # --- auth -------------------------------------------------------------
     def _fetch_token(self) -> str:
@@ -110,9 +124,41 @@ class Api:
             raise AuthError("token endpoint answered 200 without an access_token")
         return token
 
+    def _run_header_command(self) -> dict:
+        argv = self.config.header_command
+        try:
+            res = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=HEADER_COMMAND_TIMEOUT, check=False)
+        except subprocess.TimeoutExpired:
+            raise AuthError("header_command timed out after %.0fs; nothing sent" % HEADER_COMMAND_TIMEOUT)
+        except OSError as e:
+            raise AuthError("header_command could not start (%s); nothing sent" % e.__class__.__name__)
+        if res.returncode != 0:
+            raise AuthError("header_command exited %d; nothing sent" % res.returncode)
+        try:
+            data = json.loads(res.stdout.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise AuthError("header_command did not print a JSON object; nothing sent")
+        if not isinstance(data, dict) or not data:
+            raise AuthError("header_command did not print a non-empty JSON object; nothing sent")
+        out = {}
+        for name, value in data.items():
+            if not isinstance(name, str) or not _HEADER_NAME_RE.match(name):
+                raise AuthError("header_command printed an invalid header name; nothing sent")
+            if name.lower() in _RESERVED_HEADERS:
+                raise AuthError("header_command may not set %s; nothing sent" % name)
+            if not isinstance(value, str) or not value or any(c in value for c in "\r\n\0"):
+                raise AuthError("header_command: the value for %s is not a one-line string; nothing sent" % name)
+            out[name] = value
+        return out
+
     def _auth_headers(self, refresh: bool = False) -> dict:
         if self.config.auth_type == "tailnet":
             return {}
+        if self.config.auth_type == "header_command":
+            if refresh or self._headers is None:
+                self._headers = self._run_header_command()
+            return dict(self._headers)
         if refresh or self._token is None:
             self._token = self._fetch_token()
         return {"Authorization": "Bearer " + self._token}
@@ -141,7 +187,7 @@ class Api:
             h.update(self._auth_headers(refresh=attempt == 1))
             req = urllib.request.Request(url, data=data, method=method, headers=h)
             resp = _send(req, t)
-            if resp.status == 401 and self.config.auth_type == "client_credentials" and attempt == 0:
+            if resp.status == 401 and self.config.auth_type in ("client_credentials", "header_command") and attempt == 0:
                 continue
             return resp
         return resp  # pragma: no cover
