@@ -14,7 +14,7 @@ from contract.harness import SID, SID2, FakeServer, ClientCase, assistant, user
 
 SECRET = "v1.1799999999.c3ludGhldGljLW5vdC1yZWFs"  # synthetic
 HEADER = "x-work-host-token"
-RUST = bool(os.environ.get("CCS_UNDER_TEST"))
+RUST = os.environ.get("CCS_RUST_CLIENT") == "1"  # CI also sets CCS_UNDER_TEST to the Python client
 PRINT = "print(json.dumps({'X-Work-Host-Token': os.environ['CCS_TEST_SECRET'] + '-%d' % run}))"
 
 
