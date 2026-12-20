@@ -455,7 +455,7 @@ impl TokenManager {
 /// Wave 0 metadata boundary. Bearer material is accessible only to Api.
 pub fn get(config: &Value) -> Result<Value> {
     let config = Config::from_boundary(config)?;
-    let status = if config.is_tailnet() {
+    let status = if !config.uses_bearer() {
         CacheStatus::Disabled
     } else {
         let credential = Credential::read(&config)?;
@@ -771,6 +771,7 @@ mod tests {
                 secret_file: root.join("client.secret"),
                 host_label: "test".into(),
                 auth_type: "client_credentials".into(),
+                header_command: Vec::new(),
                 hmac_key_file: root.join("hmac.key"),
             };
             std::fs::write(&config.secret_file, "synthetic-credential").unwrap();

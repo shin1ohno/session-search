@@ -1,6 +1,7 @@
 //! HTTP boundary. Redirects never replay credentials; API 401 retry is once.
 use crate::config::{encode, field, number, object, parse, string, text, Config};
 use crate::errors::{Error, Result};
+use crate::header_command::{Flight, Headers};
 use crate::token::{CacheStatus, Credential, TokenManager};
 use base64::Engine;
 use ccs_pytext::json::Value;
@@ -34,6 +35,7 @@ pub struct Api {
     pub timeout: Duration,
     agent: ureq::Agent,
     tokens: TokenManager,
+    signed: std::sync::Arc<Flight>,
 }
 #[derive(Default)]
 struct RequestOptions {
@@ -43,6 +45,13 @@ struct RequestOptions {
 struct BodyReadOptions {
     limit: Option<u64>,
     preserve_eof: bool,
+    /// Never go through a proxy (a signed header on cleartext loopback).
+    direct: bool,
+}
+
+/// A signed header must not reach a proxy in cleartext.
+fn direct_only(config: &Config, url: &str) -> bool {
+    config.is_header_command() && !url.to_ascii_lowercase().starts_with("https:")
 }
 
 impl Api {
@@ -56,10 +65,11 @@ impl Api {
             timeout,
             agent,
             tokens: TokenManager::default(),
+            signed: Default::default(),
         }
     }
     pub fn token_status(&self) -> CacheStatus {
-        if self.config.is_tailnet() {
+        if !self.config.uses_bearer() {
             CacheStatus::Disabled
         } else {
             self.tokens.status()
@@ -157,12 +167,15 @@ impl Api {
                 .finish()
                 .map_err(|_| Error::Unavailable("gzip encoding failed".into()))?;
         }
+        let direct = direct_only(&self.config, &url);
+        let mut stale = None;
         for attempt in 0..2 {
+            let signed: std::sync::Arc<Headers>;
             let mut headers = Vec::new();
             if body.is_some() {
                 headers.push(("Content-Type", "application/json".to_owned()));
             }
-            if !self.config.is_tailnet() {
+            if self.config.uses_bearer() {
                 let config = &self.config;
                 let agent = &self.agent;
                 // Token acquisition uses the Api default timeout, matching
@@ -172,6 +185,17 @@ impl Api {
                     fetch_token(agent, config, credential, token_timeout)
                 })?;
                 headers.push(("Authorization", format!("Bearer {}", token.value())));
+            } else if self.config.is_header_command() {
+                // Longer than the helper's own limit, so its error is what surfaces.
+                let deadline = std::time::Instant::now()
+                    + crate::header_command::TIMEOUT
+                    + Duration::from_secs(2);
+                let (generation, current) =
+                    self.signed
+                        .acquire(&self.config.header_command, deadline, stale)?;
+                stale = Some(generation);
+                signed = current;
+                headers.extend(signed.iter().map(|(k, v)| (k.as_str(), v.clone())));
             }
             // No Content-Encoding: the receiver recognises gzip magic bytes.
             let response = send_with_body_options(
@@ -184,10 +208,13 @@ impl Api {
                 BodyReadOptions {
                     limit: None,
                     preserve_eof: options.preserve_body_eof,
+                    direct,
                 },
             )?;
             if response.status == 401 && !self.config.is_tailnet() {
-                self.tokens.reject(&self.config);
+                if self.config.uses_bearer() {
+                    self.tokens.reject(&self.config);
+                }
                 if attempt == 0 {
                     continue;
                 }
@@ -262,6 +289,7 @@ fn send(
         BodyReadOptions {
             limit,
             preserve_eof: false,
+            direct: false,
         },
     )
 }
@@ -283,9 +311,7 @@ fn send_with_body_options(
     for (key, value) in headers {
         let mut value = ureq::http::HeaderValue::from_str(value)
             .map_err(|_| Error::Unavailable("invalid HTTP header".into()))?;
-        if key.eq_ignore_ascii_case("authorization") {
-            value.set_sensitive(true);
-        }
+        value.set_sensitive(true);
         request = request.header(*key, value);
     }
     let mut data = data;
@@ -298,7 +324,11 @@ fn send_with_body_options(
     let request = request
         .body(payload)
         .map_err(|_| Error::Unavailable("invalid HTTP request".into()))?;
-    let proxy = proxy_for_url(url, |name| std::env::var(name).ok())?;
+    let proxy = if options.direct {
+        None
+    } else {
+        proxy_for_url(url, |name| std::env::var(name).ok())?
+    };
     let uses_tls = url.starts_with("https:")
         || proxy
             .as_ref()
@@ -573,7 +603,7 @@ impl std::fmt::Display for TokenWaitTimeout {
     }
 }
 impl std::error::Error for TokenWaitTimeout {}
-fn token_wait_timeout() -> Error {
+pub(crate) fn token_wait_timeout() -> Error {
     Error::Io(std::io::Error::new(
         std::io::ErrorKind::TimedOut,
         TokenWaitTimeout,
@@ -700,6 +730,7 @@ pub struct PooledApi {
     token_agent: ureq::Agent,
     tls: std::result::Result<ureq::tls::TlsConfig, String>,
     tokens: std::sync::Arc<TokenFlight>,
+    signed: std::sync::Arc<Flight>,
 }
 impl PooledApi {
     pub fn new(_config: &Config) -> Result<Self> {
@@ -723,6 +754,7 @@ impl PooledApi {
             token_agent: agent_configuration(None, None).new_agent(),
             tls,
             tokens: std::sync::Arc::new(TokenFlight::default()),
+            signed: Default::default(),
         })
     }
     pub fn request(
@@ -750,22 +782,32 @@ impl PooledApi {
             .unwrap_or_default()
             .into_bytes();
         let deadline = std::time::Instant::now() + timeout;
+        let direct = direct_only(config, &url);
         let mut auth_retry = false;
         let mut transport_retry = false;
+        let mut stale = None;
         loop {
-            let bearer = if config.is_tailnet() {
-                None
-            } else {
-                Some(self.tokens.acquire(config, &self.token_agent, deadline)?)
-            };
+            let mut bearer = None;
+            let mut generation = None;
+            let mut auth = Vec::new();
+            if config.uses_bearer() {
+                let token = self.tokens.acquire(config, &self.token_agent, deadline)?;
+                auth.push(("authorization".to_owned(), format!("Bearer {token}")));
+                bearer = Some(token);
+            } else if config.is_header_command() {
+                let (current, headers) =
+                    self.signed
+                        .acquire(&config.header_command, deadline, stale)?;
+                generation = Some(current);
+                auth.extend(headers.iter().cloned());
+            }
             // Only the body is replayed verbatim; every attempt acquires a
             // bearer again, including expiry and single-use policy checks.
             let response = match self.send(
                 method,
                 &url,
-                bearer.as_deref(),
-                body.is_some(),
-                &data,
+                (&auth, direct),
+                body.is_some().then_some(data.as_slice()),
                 timeout,
             ) {
                 Ok(response) => response,
@@ -782,13 +824,14 @@ impl PooledApi {
                     return Err(error);
                 }
             };
-            if response.status == 401 {
-                if let Some(bearer) = bearer {
-                    TokenManager::reject_sent(config, &bearer);
-                    if !auth_retry {
-                        auth_retry = true;
-                        continue;
-                    }
+            if response.status == 401 && !config.is_tailnet() {
+                if let Some(bearer) = &bearer {
+                    TokenManager::reject_sent(config, bearer);
+                }
+                if !auth_retry {
+                    auth_retry = true;
+                    stale = generation;
+                    continue;
                 }
             }
             return Ok(response);
@@ -798,9 +841,8 @@ impl PooledApi {
         &self,
         method: &str,
         url: &str,
-        bearer: Option<&str>,
-        has_body: bool,
-        data: &[u8],
+        (auth, direct): (&[(String, String)], bool),
+        body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<Response> {
         ATTEMPT.with(|state| state.set(AttemptObservation::default()));
@@ -809,18 +851,18 @@ impl PooledApi {
             .uri(url)
             .header("Accept", "application/json")
             .header("User-Agent", USER_AGENT);
-        if let Some(bearer) = bearer {
-            let mut header = ureq::http::HeaderValue::from_str(&format!("Bearer {bearer}"))
+        for (name, value) in auth {
+            let mut header = ureq::http::HeaderValue::from_str(value)
                 .map_err(|_| Error::Unavailable("invalid HTTP header".into()))?;
             header.set_sensitive(true);
-            request = request.header("Authorization", header);
+            request = request.header(name.as_str(), header);
         }
-        if has_body {
+        if body.is_some() {
             request = request.header("Content-Type", "application/json");
         }
-        let mut bytes = data;
+        let mut bytes = body.unwrap_or_default();
         let mut absent = ();
-        let payload = if has_body {
+        let payload = if body.is_some() {
             bytes.as_body()
         } else {
             absent.as_body()
@@ -828,7 +870,11 @@ impl PooledApi {
         let request = request
             .body(payload)
             .map_err(|_| Error::Unavailable("invalid HTTP request".into()))?;
-        let proxy = proxy_for_url(url, |name| std::env::var(name).ok())?;
+        let proxy = if direct {
+            None
+        } else {
+            proxy_for_url(url, |name| std::env::var(name).ok())?
+        };
         let uses_tls = url.starts_with("https:")
             || proxy
                 .as_ref()
@@ -1026,6 +1072,7 @@ mod pooled_lock_tests {
             client_id: "test".repeat(8192),
             secret_file: secret,
             audience: String::new(),
+            header_command: Vec::new(),
             hmac_key_file: dir.join("unused"),
         };
         let flight = std::sync::Arc::new(TokenFlight::default());
@@ -1095,6 +1142,7 @@ mod transport_tests {
             client_id: String::new(),
             secret_file: "unused".into(),
             audience: String::new(),
+            header_command: Vec::new(),
             hmac_key_file: "unused".into(),
         }
     }

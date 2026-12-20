@@ -13,6 +13,7 @@ fn config(endpoint: String) -> Config {
         client_id: String::new(),
         secret_file: "unused".into(),
         audience: String::new(),
+        header_command: Vec::new(),
         hmac_key_file: "unused".into(),
     }
 }

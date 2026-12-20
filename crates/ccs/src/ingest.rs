@@ -1101,6 +1101,12 @@ pub fn run_ingest(request: &IngestRequest) -> Result<ExitStatus> {
             );
             ExitStatus::Success
         }
+        Err(Failure::Client(Error::Unavailable(reason)))
+            if reason.starts_with("header_command") =>
+        {
+            util::log("ERROR", &format!("ingest: auth: {reason}"));
+            ExitStatus::Unavailable
+        }
         Err(Failure::Client(Error::Unavailable(_) | Error::Usage(_))) => {
             util::log("WARN", "ingest: server unavailable; cursor held");
             ExitStatus::Unavailable

@@ -70,11 +70,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect())
+# A signed header must not reach a proxy in cleartext.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
-def _send(req: urllib.request.Request, timeout: float) -> Response:
+def _send(req: urllib.request.Request, timeout: float, opener=None) -> Response:
     try:
-        with _OPENER.open(req, timeout=timeout) as resp:
+        with (opener or _OPENER).open(req, timeout=timeout) as resp:
             return Response(resp.status, resp.headers, resp.read())
     except urllib.error.HTTPError as e:
         try:
@@ -143,7 +145,7 @@ class Api:
             raise AuthError("header_command did not print a non-empty JSON object; nothing sent")
         out = {}
         for name, value in data.items():
-            if not isinstance(name, str) or not _HEADER_NAME_RE.match(name):
+            if not isinstance(name, str) or not _HEADER_NAME_RE.fullmatch(name):
                 raise AuthError("header_command printed an invalid header name; nothing sent")
             if name.lower() in _RESERVED_HEADERS:
                 raise AuthError("header_command may not set %s; nothing sent" % name)
@@ -186,7 +188,8 @@ class Api:
             h = dict(headers)
             h.update(self._auth_headers(refresh=attempt == 1))
             req = urllib.request.Request(url, data=data, method=method, headers=h)
-            resp = _send(req, t)
+            direct = self.config.auth_type == "header_command" and url.lower().startswith("http:")
+            resp = _send(req, t, _DIRECT if direct else None)
             if resp.status == 401 and self.config.auth_type in ("client_credentials", "header_command") and attempt == 0:
                 continue
             return resp
