@@ -13,6 +13,8 @@ pub struct Config {
     pub client_id: String,
     pub secret_file: PathBuf,
     pub audience: String,
+    /// argv for `header_command` auth; empty otherwise.
+    pub header_command: Vec<String>,
     pub hmac_key_file: PathBuf,
 }
 
@@ -104,6 +106,30 @@ fn check_url(value: String, name: &str, tailnet: bool) -> Result<String> {
     }
 }
 
+fn header_command(auth: &Value) -> Result<Vec<String>> {
+    let command = expand(&required(auth, "command", "auth.command")?);
+    if !command.is_absolute() {
+        return Err(Error::Usage(
+            "config: `auth.command` must be an absolute path or start with ~/".into(),
+        ));
+    }
+    let bad_args = || Error::Usage("config: `auth.args` must be a list of strings".into());
+    let mut argv = vec![command
+        .into_os_string()
+        .into_string()
+        .map_err(|_| bad_args())?];
+    match field(auth, "args") {
+        None => {}
+        Some(Value::Array(items)) => {
+            for item in items {
+                argv.push(string(item).ok_or_else(bad_args)?);
+            }
+        }
+        Some(_) => return Err(bad_args()),
+    }
+    Ok(argv)
+}
+
 impl Config {
     pub fn from_value(data: &Value, path: impl Into<PathBuf>) -> Result<Self> {
         if !matches!(data, Value::Object(_)) {
@@ -135,12 +161,18 @@ impl Config {
             .filter(|v| matches!(v, Value::Object(_)))
             .ok_or_else(|| Error::Usage("config: `auth` must be an object".into()))?;
         let auth_type = field(auth, "type").and_then(string).unwrap_or_default();
-        if !tailnet && auth_type != "client_credentials" {
+        let signed = auth_type == "header_command";
+        if !tailnet && !signed && auth_type != "client_credentials" {
             return Err(Error::Usage(
                 "config: `auth.type` must be \"tailnet\" or \"client_credentials\"".into(),
             ));
         }
-        let (token_url, client_id, secret_file, audience) = if tailnet {
+        let header_command = if signed {
+            header_command(auth)?
+        } else {
+            Vec::new()
+        };
+        let (token_url, client_id, secret_file, audience) = if tailnet || signed {
             (String::new(), String::new(), PathBuf::new(), String::new())
         } else {
             let token_url = check_url(
@@ -168,6 +200,7 @@ impl Config {
             client_id,
             secret_file,
             audience,
+            header_command,
             hmac_key_file: expand(&required(data, "hmac_key_file", "hmac_key_file")?),
         })
     }
@@ -177,6 +210,13 @@ impl Config {
     }
     pub fn is_tailnet(&self) -> bool {
         self.auth_type == "tailnet"
+    }
+    pub fn is_header_command(&self) -> bool {
+        self.auth_type == "header_command"
+    }
+    /// Whether requests carry a bearer token from the token endpoint.
+    pub fn uses_bearer(&self) -> bool {
+        self.auth_type == "client_credentials"
     }
     pub(crate) fn from_boundary(value: &Value) -> Result<Self> {
         let path = field(value, "__ccs_config_path")

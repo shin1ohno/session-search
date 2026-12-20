@@ -504,3 +504,58 @@ class HelperPool(HelperBase):
         self.assertEqual(len(issued), 3)
         self.assertEqual(len({connection for connection, _, _, _ in attempts}), 1,
                          'token fetch borrowed and closed a warm API connection')
+
+
+@unittest.skipUnless(os.environ.get("CCS_RUST_CLIENT") == "1", "Rust A3 pooled helper extension")
+class HeaderCommandPool(HelperBase):
+    """header_command through the picker's pooled client, its second send path."""
+
+    SECRET = "v1.1799999999.c3ludGhldGljLXBvb2w"  # synthetic
+
+    def setUp(self):
+        super().setUp()
+        self.calls = Path(self.tmp) / "calls"
+        command = self.fake("header-helper", "import json, os\n"
+                            "with open(%r, 'a') as f:\n    f.write('run\\n')\n"
+                            "run = len(open(%r).readlines())\n"
+                            "print(json.dumps({'X-Work-Host-Token': os.environ['CCS_TEST_SECRET'] + '-%%d' %% run}))\n"
+                            % (str(self.calls), str(self.calls)))
+        self.write_config(self.srv.base, {"type": "header_command", "command": str(command)})
+        self.env["CCS_TEST_SECRET"] = self.SECRET
+        self.srv.handler = self.echo
+
+    echo = HelperPool.echo
+    key = HelperPool.key
+
+    def sent(self):
+        return [{k.lower(): v for k, v in r["headers"].items()}.get("x-work-host-token")
+                for r in self.srv.of("/search")]
+
+    def runs(self):
+        return len(self.calls.read_text().splitlines())
+
+    def test_keystrokes_share_one_run(self):
+        self.start_picker()
+        for i in range(5):
+            self.key("key%d" % i)
+        self.assertEqual(self.sent(), [self.SECRET + "-1"] * 5)
+        self.assertEqual(self.runs(), 1)
+
+    def test_the_header_never_goes_to_a_proxy(self):
+        proxy = FakeServer(lambda req: (200, {}, {}))
+        self.addCleanup(proxy.close)
+        self.start_picker(env={"http_proxy": proxy.base, "HTTP_PROXY": proxy.base, "no_proxy": "", "NO_PROXY": ""})
+        self.key("direct")
+        self.assertEqual(proxy.requests, [])
+        self.assertEqual(self.sent(), [self.SECRET + "-1"])
+
+    def test_a_401_resends_with_a_new_value(self):
+        def handler(req):
+            return (401, {}, {}) if len(self.srv.requests) == 1 else self.echo(req)
+        self.srv.handler = handler
+        self.start_picker()
+        self.key("again")
+        self.assertEqual(self.sent(), [self.SECRET + "-1", self.SECRET + "-2"])
+        self.assertEqual(self.runs(), 2)
+
+

@@ -106,8 +106,7 @@ class Config:
             # `memory` (same as memory-mirror), so that is the default.
             self.audience = auth.get("audience", "memory")
         else:
-            # Wording kept byte-identical to the Rust client's (tests/contract/test_auth_review.py);
-            # header_command is Python-only until crates/ccs learns it.
+            # Wording kept byte-identical to the Rust client's (tests/contract/test_auth_review.py).
             raise ConfigError("config: `auth.type` must be \"tailnet\" or \"client_credentials\"")
         kf = data.get("hmac_key_file")
         if not isinstance(kf, str) or not kf:

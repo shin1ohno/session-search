@@ -90,6 +90,26 @@ through a real PTY. Ingest never reads symlinked transcript/blob paths or FIFOs.
 The cases in `test_resume.py`, `test_ingest.py` and `test_codex_review.py` freeze
 these boundaries using received bytes and files, not an internal success return.
 
+### `header_command` auth
+
+`{"type":"header_command","command":"~/…","args":[…]}` runs the command without a
+shell (stdin and stderr null, 10 second limit). Its stdout is one non-empty JSON
+object of header name to value, sent on every request. The headers are cached in
+memory for the process, never written to disk, and the command runs once more
+after a 401. Any failure sends nothing, and no message carries a value. Cleartext
+(loopback) requests ignore proxy settings in both implementations. The reserved
+names are Host, Content-Length, Content-Type, Content-Encoding,
+Transfer-Encoding, Connection, User-Agent and Accept.
+
+Rust differs from Python in four ways: values must be printable ASCII
+(0x20-0x7E) or TAB;
+output over 64 KiB is refused; names are sent in lower case, one per
+case-insensitive name; and `~user/…` is not expanded. The picker's pooled client
+shares one helper run between waiters, and a run that outlasts a waiter's
+deadline still fills the cache. A process the command leaves behind with its
+stdout open fails the run at the time limit, and in a long-lived picker each such
+run keeps one reader thread and pipe until that process ends.
+
 ## HTTP and ingestion
 
 Keep the server API route/method/query/body definitions in setup's

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-type ApiKey = (String, String, String, String);
+type ApiKey = (String, String, String, String, Vec<String>);
 #[derive(Default)]
 pub struct SharedApi {
     slot: Mutex<Option<(ApiKey, Arc<PooledApi>)>>,
@@ -55,6 +55,7 @@ impl SharedApi {
                 cfg.auth_type.clone(),
                 cfg.client_id.clone(),
                 cfg.token_url.clone(),
+                cfg.header_command.clone(),
             );
             if slot.as_ref().is_none_or(|(old, _)| old != &key) {
                 *slot = Some((key, Arc::new(PooledApi::new(cfg)?)));

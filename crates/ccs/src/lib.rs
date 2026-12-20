@@ -8,6 +8,7 @@ pub mod config;
 pub mod errors;
 pub mod extract;
 pub mod fallback;
+mod header_command;
 pub mod helper;
 pub mod ingest;
 pub mod picker;
