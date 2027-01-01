@@ -33,7 +33,7 @@ tables=tablepath.read_text()
 # Cargo fingerprints can reuse a same-name path crate from a different copied
 # workspace. Keep this workspace's target directory separate from rule mutants.
 env=dict(os.environ,CCS_BUILD_COMMIT=subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip(),CARGO_TARGET_DIR=str(a.artifacts/'negative-target'))
-corpus=ROOT/'vendor/memory-mcp/conformance/session_redact_r1.jsonl'
+corpus=ROOT/'vendor/memory-mcp/conformance/session_redact_r2.jsonl'
 with corpus.open() as f: corpus_count=json.loads(next(f))['vectors']
 
 def replace_once(s,old,new):
@@ -59,6 +59,8 @@ def mutate(name):
         s=replace_once(s,'in_table(WORD, c)',r'''{ static WORD_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"\A\w\z").unwrap()); WORD_RE.is_match(&c.to_string()) }''')
     elif name=='N2':
         s=replace_once(s,'in_table(WORD, c)',"c.is_ascii_alphanumeric() || c == '_'")
+    elif name=='BOUNDARY-unicode-only':
+        s=replace_once(s,'p.is_some_and(ascii_word) != n.is_some_and(ascii_word)','false')
     elif name=='N3':
         t=re.sub(r'("cfg-json", r####").*?("####)',lambda m:m[1]+r'\x{0}UNMATCHABLE'+m[2],t)
     elif name=='N4':
@@ -156,7 +158,7 @@ fn magic(v: Value) -> Value {
     assert s!=original or t!=tables or name in ('JSON-rounding','JSON-duplicate','JSON-power-two','JSON-slash','JSON-low-surrogate'),name
     return s,t
 
-controls=a.only or ['N1','N2','N3','N4','N5','N6','N7','N12','N13','N14','passes-1','passes-7','passes-9','passes-16','JSON-rounding','JSON-duplicate','JSON-power-two','JSON-slash','JSON-low-surrogate',
+controls=a.only or ['N1','N2','BOUNDARY-unicode-only','N3','N4','N5','N6','N7','N12','N13','N14','passes-1','passes-7','passes-9','passes-16','JSON-rounding','JSON-duplicate','JSON-power-two','JSON-slash','JSON-low-surrogate',
     'CAP-name-bytes','CAP-value-bytes','CAP-record-bytes','LINE-vt-ff','RECORD-collision-third','RECORD-rust-trim','HMAC-key32']
 results_path=a.artifacts/'negative-controls.json'
 results=json.loads(results_path.read_text()) if results_path.exists() else []

@@ -5,6 +5,9 @@ Character classes are expanded by asking Python's `re` which code points match, 
 \\w follow Python's membership. That aligns character sets only; it says nothing about how the
 two engines behave on an input, which structgen.py and the release gate test separately.
 
+The word boundary is the current ruleset's (_BOUNDARY in session_redact.py), which
+crates/ccs-redact checks; a plain \\b is refused, because it is another one.
+
 Refuses (SystemExit) any construct it cannot translate with a stated reason. A trailing
 \\b needs a fixed-width prefix and at most one final, greedy, nonempty word-class repeat:
 the post-match check cannot retry a different endpoint when the boundary fails.
@@ -79,7 +82,7 @@ def members(src, icase):
 
 CATS = {C.CATEGORY_SPACE: r"\s", C.CATEGORY_NOT_SPACE: r"\S", C.CATEGORY_DIGIT: r"\d",
         C.CATEGORY_NOT_DIGIT: r"\D", C.CATEGORY_WORD: r"\w", C.CATEGORY_NOT_WORD: r"\W"}
-WORD_SET = set(re.compile(r"\w").findall(ALL))
+ASCII_WORD_SET = set(re.compile(r"(?a:\w)").findall(ALL))
 
 
 def class_src(items):
@@ -103,10 +106,20 @@ def class_src(items):
 SET = "SET"  # a mutant's explicit character list
 
 
+def is_word_boundary(op, av):
+    """(?:\\b|(?a:\\b)), the Unicode boundary or the ASCII one. In the plain tree it is one
+    AT_BOUNDARY node."""
+    return repr([(op, av)]) == repr(P.parse(r"(?:\b|(?a:\b))").data)
+
+
 def plain(seq):
     out = []
     for op, av in seq:
-        if op is C.SUBPATTERN:
+        if is_word_boundary(op, av):
+            out.append([C.AT, C.AT_BOUNDARY])
+        elif op is C.AT and av is C.AT_BOUNDARY:
+            raise SystemExit("plain \\b: crates/ccs-redact checks the boundary of _BOUNDARY")
+        elif op is C.SUBPATTERN:
             out.append([op, [av[0], av[1], av[2], plain(av[3])]])
         elif op is C.BRANCH:
             out.append([op, [None, [plain(a) for a in av[1]]]])
@@ -224,8 +237,8 @@ def check_tail(seq, icase, terminal=True):
     """Prove endpoint safety; return the fixed width, or None for a safe variable tail.
 
 Fixed-width choices all end at the same position. Only a final greedy word-class
-repeat (minimum >= 1) can vary: shortening it leaves word characters on both sides
-of the boundary. Nested groups inherit the position and case-folding context.
+repeat (minimum >= 1) can vary: shortening it leaves ASCII word characters on both
+sides, which is neither the Unicode nor the ASCII boundary. Nested groups inherit the position and case-folding context.
 """
     width = 0
     for i, (op, av) in enumerate(seq):
@@ -253,7 +266,7 @@ of the boundary. Nested groups inherit the position and case-folding context.
                     raise SystemExit("trailing \\b after a nullable variable repeat")
                 if len(body) != 1 or body[0][0] not in (SET, C.LITERAL, C.IN):
                     raise SystemExit("trailing \\b after a complex variable repeat")
-                if not set(node_chars(body[0][0], body[0][1], icase)) <= WORD_SET:
+                if not set(node_chars(body[0][0], body[0][1], icase)) <= ASCII_WORD_SET:
                     raise SystemExit("trailing \\b after a variable repeat with non-word characters")
                 size = None
         elif op is C.AT and av is C.AT_END_STRING:
@@ -350,8 +363,8 @@ def compile_tree(name, tree, icase, full=False, force=None):
 
 
 SOURCES = [("placeholder", sr.PLACEHOLDER_RE, False), ("private-key", sr._PRIVATE_KEY_RE, False)]
-SOURCES += [(k, r, False) for k, r in sr._TAGGED]
-SOURCES += [("bearer", sr._BEARER_RE, False), ("url-credential", sr._URL_CRED_RE, False), ("cfg-json", sr._CFG_JSON_RE, False),
+SOURCES += [(k, r, False) for k, r in sr._TAGGED[sr.RULESET_VERSION]]
+SOURCES += [("bearer", sr._BEARER_RE[sr.RULESET_VERSION], False), ("url-credential", sr._URL_CRED_RE, False), ("cfg-json", sr._CFG_JSON_RE, False),
             ("cfg-kv", sr._CFG_KV_RE, False), ("anchor", sr._ANCHOR_RE, False), ("cfg-key-full", sr._CFG_KEY_RE, True)]
 TREES = {name: (plain(P.parse(rx.pattern)), bool(rx.flags & re.I), full) for name, rx, full in SOURCES}
 rules = [compile_tree(n, t, ic, full) for n, (t, ic, full) in TREES.items()]

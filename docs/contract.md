@@ -161,7 +161,7 @@ unverified claim about a running host. Each vector has `id`, `op`, `input`,
 `expect`; the only compression syntax is `{"$repeat":[string,count]}`. Comparisons
 preserve JSON types and dictionary key order.
 
-The r1 corpus contains 54,472 vectors (18,843,525 bytes), and v1 Codex contains
+The r2 corpus contains 56,452 vectors (19,261,969 bytes), and v1 Codex contains
 154 (149,457 bytes). The 2 MiB planning target is exceeded: the full required
 Cartesian boundary coverage and legacy budget cases are retained instead of
 discarding cases or introducing a new compression format. The committed corpus
@@ -170,7 +170,9 @@ is finite evidence, not proof of redactor equivalence for arbitrary input.
 Redactor coverage includes all four functions, the 47 boundary characters,
 Cartesian boundaries for the seven word-boundary rules, Unicode case/space,
 placeholder/pass-limit/prefilter behavior, secret keys and collision suffixes,
-record budgets and depth through 64, and legacy in-domain vectors. Lone surrogates
+record budgets and depth through 64, and legacy in-domain vectors. Since r2 it also has
+letters of other scripts directly before and after every sample, and the same with an
+ASCII word character between them, which still shields the token. Lone surrogates
 and deeper values belong to the raw `mask_line` path, whose expected values come
 from the actual baseline client, including object-root depths 63–66 and 127–130, whitespace-only skip, special serde keys,
 invalid UTF-8 and JSON grammar edges. Codex normalization compares only fields
@@ -200,6 +202,23 @@ The pass limit is 8. The result after the last pass is returned even when it
 is not a fixed point. Rust must reproduce that result exactly, including the
 existing early stop when a pass leaves the value unchanged. The corpus tests
 limits 2, 3, 4, 7 and 9 against the real Python implementation.
+
+## Rulesets
+
+The client masks with one ruleset and declares it in `client.redact_version`; the
+server scans with the declared one. r2 differs from r1 in the word boundary only: r1
+had Python's Unicode `\b`, so a token directly beside Japanese text
+(`トークンはghp_…`) was neither masked nor found.
+
+A server that does not know the declared ruleset answers 400
+`unsupported_redact_version`: the cursor stays and the segment is sent again by a later
+run. So the server is deployed first. A server that knows both scans a client on r1
+with r1's rules, and its maintenance job re-masks that client's sessions.
+
+A new ruleset is written in ai-memory (`session_redact.py`, the corpus). Here the
+vendored files and `SOURCE`, the regenerated `tables.rs`, `REDACT_VERSION` and the
+corpus name in the tools follow. setup then moves both pins in one pull request,
+because it requires the two copies of the module to be equal.
 
 ## Existing-test migration
 

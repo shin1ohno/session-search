@@ -12,7 +12,7 @@ def module(name,path):
     return m
 G=module('line_vectors',SERVER/'conformance/gen_vectors.py')
 SR=module('line_redactor',SERVER/'session_redact.py')
-with (SERVER/'conformance/session_redact_r1.jsonl').open() as f: HEADER=json.loads(next(f))
+with (SERVER/'conformance/session_redact_r2.jsonl').open() as f: HEADER=json.loads(next(f))
 ORACLE=G.line_oracle(HEADER['client_source'])
 KEY=bytes.fromhex(HEADER['hmac_key_hex'])
 

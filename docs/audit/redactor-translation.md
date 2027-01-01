@@ -16,6 +16,11 @@ generators under `tests/conformance/`. Everything ran with CPython 3.13.5
 (Unicode 15.1.0), Rust 1.99.1, `cargo --locked`, a release build, and
 `PYTHONDONTWRITEBYTECODE=1`, in a throwaway clone.
 
+Ruleset r2 came after this audit. Its tables differ from r1's only in how the
+`github-token` alternatives are grouped; where the text below says `\b`, r2 checks the
+ASCII boundary or the Unicode one (`Redactor::boundary`). The conformance gates were run
+again for r2, this audit was not. Finding F1 has been fixed since.
+
 ## Summary
 
 | Area | Result |

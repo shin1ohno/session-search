@@ -8,7 +8,8 @@ use tables::{CLS, G, RULES, SPACE, WORD};
 
 pub use tables::SOURCE_BLOB as REDACT_SOURCE_BLOB;
 
-pub const REDACT_VERSION: &str = "r1";
+/// The client masks with the current ruleset only; the server knows the older ones too.
+pub const REDACT_VERSION: &str = "r2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -127,18 +128,14 @@ impl Redactor {
     fn word(&self, c: char) -> bool {
         in_table(WORD, c)
     }
+    /// The boundary of r2: the ASCII one, so that a token directly beside a letter of any
+    /// other script counts, or Python's Unicode `\b`, which r1 had.
     fn boundary(&self, seg: &str, at: usize) -> bool {
-        let p = seg[..at]
-            .chars()
-            .next_back()
-            .map(|c| self.word(c))
-            .unwrap_or(false);
-        let n = seg[at..]
-            .chars()
-            .next()
-            .map(|c| self.word(c))
-            .unwrap_or(false);
-        p != n
+        let p = seg[..at].chars().next_back();
+        let n = seg[at..].chars().next();
+        let ascii_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        p.is_some_and(ascii_word) != n.is_some_and(ascii_word)
+            || p.is_some_and(|c| self.word(c)) != n.is_some_and(|c| self.word(c))
     }
     fn start_ok(&self, g: G, seg: &str, at: usize) -> bool {
         match g {

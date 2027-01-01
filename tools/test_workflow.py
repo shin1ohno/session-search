@@ -46,7 +46,7 @@ for label, lock_exit, info_exit, expected in [("baseline", 0, 0, 1), ("lock fail
         work = Path(tmp); commands = work / "commands"; commands.mkdir()
         target = "x86_64-unknown-linux-gnu"; commit = "1" * 40
         out = work / "target" / target / "release"; (out / "examples").mkdir(parents=True)
-        info = json.dumps(dict(version="0.2.0", commit=commit, target=target, redact_version="r1"), separators=(",", ":"))
+        info = json.dumps(dict(version="0.2.0", commit=commit, target=target, redact_version="r2"), separators=(",", ":"))
         (out / "ccs").write_text("#!/bin/sh\nif [ \"$1\" = _buildinfo ]; then\nprintf '%s\\n' '" + info + "'\nexit ${INFO_EXIT}\nfi\necho 'ccs: conformance is not implemented in S1' >&2\nexit 1\n")
         (out / "ccs").chmod(0o755); (out / "examples/lock_probe").touch()
         # The adapter must propagate each producer's status, including on macOS.

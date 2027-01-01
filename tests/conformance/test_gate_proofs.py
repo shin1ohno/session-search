@@ -52,6 +52,7 @@ class GateProofs(unittest.TestCase):
         exec(compile(definitions, str(ARGS.classifier), 'exec'), cls.predicates)
 
     def compile_rule(self, pattern):
+        pattern = pattern.replace(r'\b', self.g.sr._BOUNDARY[self.g.sr.RULESET_VERSION])
         return self.g.compile_tree('synthetic', self.g.plain(self.g.P.parse(pattern)), False)
 
     def test_generator_rejects_boundary_backtracking(self):
@@ -64,6 +65,7 @@ class GateProofs(unittest.TestCase):
             (r'\bA(?:[a-z]{1,3})[a-z]+\b', 'non-final'),
             (r'\bA(?:(?:-B|))\b', 'unequal'),
             (r'\bA[-a-z]+\b', 'non-word'),
+            (r'\bA[a-zé]+\b', 'non-word'),
             (r'\bA(?:ab)+\b', 'complex'),
             (r'\bA-[a-z]*\b', 'nullable'),
             (r'\bAKIA-B\b|\bAKIA\b', 'overlapping'),
@@ -85,11 +87,12 @@ class GateProofs(unittest.TestCase):
 
     def test_generator_cli_refuses_audit_rules(self):
         source = (ROOT / 'vendor/memory-mcp/session_redact.py').read_text()
-        original = r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b'
+        original = 'b + r"(?:AKIA|ASIA)[A-Z0-9]{16}" + b'
         self.assertEqual(source.count(original), 1)
-        for pattern, reason in ((r'\bAKIA[A-Z0-9]{16,}?\b', 'lazy'),
-                                (r'\bAIza[0-9A-Za-z_-]{2,4}[a-z]\b', 'non-final'),
-                                (r'\bAKIA(?:-B|)\b', 'unequal')):
+        for pattern, reason in (('b + r"AKIA[A-Z0-9]{16,}?" + b', 'lazy'),
+                                ('b + r"AIza[0-9A-Za-z_-]{2,4}[a-z]" + b', 'non-final'),
+                                ('b + r"AKIA(?:-B|)" + b', 'unequal'),
+                                (r'r"\bAKIA[A-Z0-9]{16}"', 'plain')):
             with self.subTest(pattern=pattern):
                 oracle = self.directory / 'hypothetical.py'
                 output = self.directory / 'hypothetical.rs'

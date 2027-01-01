@@ -45,14 +45,14 @@ vendor = root / "vendor/memory-mcp"
 try:
     info = json.loads(subprocess.check_output([binary, "_buildinfo"], text=True))
     assert info["commit"] == args.commit and info["target"] == args.target, "build identity mismatch"
-    assert info["redact_version"] == "r1", "unsupported ruleset"
-    for suite, corpus in (("redact", "session_redact_r1.jsonl"), ("codex", "session_codex_v1.jsonl")):
+    assert info["redact_version"] == "r2", "unsupported ruleset"
+    for suite, corpus in (("redact", "session_redact_r2.jsonl"), ("codex", "session_codex_v1.jsonl")):
         with (vendor / "conformance" / corpus).open("rb") as stream:
             subprocess.run([binary, "_conformance", suite], stdin=stream, check=True)
     with tempfile.TemporaryDirectory() as work:
         check_codex_emit(binary, vendor, Path(work))
         emit = Path(work) / "emit.jsonl"
-        with (vendor / "conformance/session_redact_r1.jsonl").open("rb") as stream, emit.open("wb") as out:
+        with (vendor / "conformance/session_redact_r2.jsonl").open("rb") as stream, emit.open("wb") as out:
             subprocess.run([binary, "_conformance", "redact", "--emit"], stdin=stream, stdout=out, check=True)
         subprocess.run([sys.executable, "-B", "-I", str(root / "tools/check_conformance.py"),
                         "--server", str(vendor), "--emit", str(emit)], check=True)

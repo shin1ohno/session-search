@@ -400,7 +400,7 @@ fn hostile_inputs_match_strict_loading() {
 #[test]
 fn conformance_corpora_match_strict_loading() {
     let mut checked = 0usize;
-    for name in ["session_redact_r1.jsonl", "session_codex_v1.jsonl"] {
+    for name in ["session_redact_r2.jsonl", "session_codex_v1.jsonl"] {
         let text = corpus(name);
         for (n, line) in text.lines().enumerate() {
             check(line);
@@ -479,7 +479,7 @@ fn every_short_text_matches_strict_loading() {
 fn fuzz(cases: usize, seed: u64) {
     let mut seeds = hostile();
     seeds.retain(|s| s.len() < 4000);
-    let redact = corpus("session_redact_r1.jsonl");
+    let redact = corpus("session_redact_r2.jsonl");
     seeds.extend(
         redact
             .lines()

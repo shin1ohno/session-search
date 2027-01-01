@@ -42,7 +42,7 @@ SID2 = "1c7d2e3f-4051-4b6c-9d7e-8f90a1b2c3d4"
 class FakeRedactor:
     """Implements the frozen API of session_redact (common.md) for one kind."""
 
-    RULESET_VERSION = "r1"
+    RULESET_VERSION = "r2"
 
     class KeyMissing(Exception):
         pass
@@ -59,7 +59,7 @@ class FakeRedactor:
             raise self.KeyMissing(path)
         return data
 
-    def redact_text(self, text, key, version="r1"):
+    def redact_text(self, text, key, version="r2"):
         counts = {}
 
         def sub(m):
@@ -69,7 +69,7 @@ class FakeRedactor:
 
         return self._RE.sub(sub, text), counts
 
-    def redact_record(self, record, key, version="r1"):
+    def redact_record(self, record, key, version="r2"):
         total = {}
         root = json.loads(json.dumps([record]))  # deep copy
         stack = [(root, 0)]
@@ -86,7 +86,7 @@ class FakeRedactor:
                 stack.extend((v, i) for i in range(len(v)))
         return root[0], total
 
-    def detect_record(self, record, version="r1"):
+    def detect_record(self, record, version="r2"):
         return ["github-token"] if self._RE.search(json.dumps(record)) else []
 
 
