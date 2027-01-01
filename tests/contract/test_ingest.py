@@ -46,7 +46,7 @@ class AdapterShape(IngestCase):
         self.assertEqual(set(b), {"client", "file", "segment"})
         self.assertEqual(set(b["client"]), {"host", "client_version", "redact_version"})
         self.assertEqual(b["client"]["host"], "pro-dev")
-        self.assertEqual(b["client"]["redact_version"], "r1")
+        self.assertEqual(b["client"]["redact_version"], "r2")
         self.assertEqual(set(b["file"]), {"session_id", "project_dir", "jsonl_path", "kind"})
         self.assertEqual(b["file"]["session_id"], SID)
         self.assertEqual(b["file"]["project_dir"], "-work-demo")

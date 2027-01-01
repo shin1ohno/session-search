@@ -114,7 +114,7 @@ def main():
     parser.add_argument("--corpus", type=Path)
     parser.add_argument("--emit", type=Path, required=True)
     args = parser.parse_args()
-    runner, sr, header, vectors = load(args.server, args.corpus or args.server / "conformance/session_redact_r1.jsonl")
+    runner, sr, header, vectors = load(args.server, args.corpus or args.server / "conformance/session_redact_r2.jsonl")
     with args.emit.open() as stream:
         check_rows(runner, sr, header, vectors, (json.loads(line) for line in stream))
 

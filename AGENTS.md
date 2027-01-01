@@ -45,7 +45,7 @@ pre-commit-test hook runs this target before each commit.
 
 From S2, also run `CCS_UNDER_TEST="$PWD/target/release/ccs" CCS_AUTH_DISK_CACHE=1
 CCS_RUST_CLIENT=1 python3 tests/contract/run_rust.py` and `target/release/ccs _conformance redact <
-vendor/memory-mcp/conformance/session_redact_r1.jsonl`. In S1 the latter must
+vendor/memory-mcp/conformance/session_redact_r2.jsonl`. In S1 the latter must
 fail explicitly; `tools/release_gate.py` prevents publishing that skeleton.
 
 The suite is hermetic: a fake HTTP server on 127.0.0.1, a fake redactor and a temporary `$HOME`.

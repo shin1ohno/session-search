@@ -32,7 +32,7 @@ run('gate-controls',[PY,HERE/'test_gate_controls.py'])
 run('gate-proofs',[PY,HERE/'test_gate_proofs.py'])
 run('proof-controls',[PY,HERE/'proof_controls.py',OUT/'proof-controls'])
 server=ROOT/'vendor/memory-mcp'
-corpus=server/'conformance/session_redact_r1.jsonl'
+corpus=server/'conformance/session_redact_r2.jsonl'
 with corpus.open('rb') as source,(OUT/'emit.jsonl').open('wb') as output:
     run('corpus',[BINARY,'_conformance','redact','--emit'],stdin=source,stdout=output)
 run('crosscheck',[PY,ROOT/'tools/check_conformance.py','--server',server,'--emit',OUT/'emit.jsonl'])

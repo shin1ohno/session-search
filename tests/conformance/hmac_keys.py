@@ -35,7 +35,7 @@ def check(binary, artifacts):
         'gitlab-token': 'glpat-' + 'e' * 20,
         'jwt': 'eyJ' + 'a' * 8 + '.' + 'b' * 8 + '.' + 'c' * 8,
     }
-    assert set(samples) == {name for name, _ in sr._TAGGED}, 'tagged rule missing'
+    assert set(samples) == {name for name, _ in sr._TAGGED[sr.RULESET_VERSION]}, 'tagged rule missing'
     vectors = []
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'key'
@@ -56,7 +56,7 @@ def check(binary, artifacts):
                                         'op': op, 'input': value, 'hmac_key_hex': supplied.hex(),
                                         'expect': {'output': output, 'counts': counts}})
     # Preserve the server-owned corpus bytes and append only in a temporary input.
-    corpus = ROOT / 'vendor/memory-mcp/conformance/session_redact_r1.jsonl'
+    corpus = ROOT / 'vendor/memory-mcp/conformance/session_redact_r2.jsonl'
     header_bytes, body = corpus.read_bytes().split(b'\n', 1)
     header = json.loads(header_bytes)
     assert body.endswith(b'\n')

@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_conformance as gate
 
 server = Path(__file__).resolve().parents[1] / "vendor/memory-mcp"
-runner, sr, header, vectors = gate.load(server, server / "conformance/session_redact_r1.jsonl")
+runner, sr, header, vectors = gate.load(server, server / "conformance/session_redact_r2.jsonl")
 passes = [v for v in vectors if v["id"].split("/", 1)[0] == "pass-limit" and v["op"] == "redact_text"]
 outputs = [(v, gate.reference(runner, sr, header, v)) for v in passes]
 positive = next((v, out) for v, out in outputs if gate.detection(sr, v["op"], out, out)[0])

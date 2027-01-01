@@ -1732,7 +1732,7 @@ mod projection_tests {
         );
         let corpus = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../vendor/memory-mcp/conformance/session_redact_r1.jsonl"
+            "/../../vendor/memory-mcp/conformance/session_redact_r2.jsonl"
         ))
         .unwrap();
         for line in corpus.lines() {

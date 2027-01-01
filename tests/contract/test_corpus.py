@@ -10,7 +10,7 @@ VENDOR = Path(__file__).resolve().parents[2] / "vendor/memory-mcp"
 class CorpusProvenance(unittest.TestCase):
     def test_corpus_hash_count_source_and_recorded_blob(self):
         source = (VENDOR / "SOURCE").read_text()
-        for name, corpus, minimum in (("redact", "session_redact_r1.jsonl", 8000),
+        for name, corpus, minimum in (("redact", "session_redact_r2.jsonl", 8000),
                                        ("codex", "session_codex_v1.jsonl", 100)):
             with self.subTest(name=name):
                 data = (VENDOR / "conformance" / corpus).read_bytes()
